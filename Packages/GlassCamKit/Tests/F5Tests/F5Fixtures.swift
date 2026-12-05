@@ -1,9 +1,14 @@
 @testable import F5
 @testable import Capture
 @testable import ImagingCore
+import CMetalF5
 import Foundation
 
 enum F5Fixtures {
+    static func noiseModel(alpha: Float = 0, beta: Float = 1e-6) -> gc_f5_curve_noise {
+        gc_f5_curve_noise(alpha: (alpha, alpha, alpha, alpha), beta: (beta, beta, beta, beta))
+    }
+
     struct Fixture {let source:F5BurstSource, profile:F5DeviceProfile, canonical:[F5CanonicalFrame]; let duplicateAppendResults: [Bool]; let repeatedSource: F5BurstSource}
     static func make(directory:URL,width:Int=8,height:Int=6,inputFrames:[[UInt16]]?=nil,policyOverride:F5Policy?=nil,
                      codeDivisor:Int=1,deliveredISOs:[UInt16]?=nil,deliveredExposures:[Double]?=nil,
@@ -85,6 +90,11 @@ enum F5Fixtures {
     static func rationals(_ id:Int,_ values:[Double],signed:Bool=false)->Tag {
         var d=Data();for value in values {append(Int32((value*1_000_000).rounded()),to:&d);append(Int32(1_000_000),to:&d)}
         return .init(id:UInt16(id),type:signed ? 10 : 5,count:UInt32(values.count),bytes:d)
+    }
+    static func doubles(_ id: UInt16, _ values: [Double]) -> Tag {
+        var bytes = Data()
+        for value in values { append(value.bitPattern, to: &bytes) }
+        return .init(id: id, type: 12, count: UInt32(values.count), bytes: bytes)
     }
     static func makeDNG(width:Int,height:Int,active:F5Area,pixels:[UInt16],exposure:Double,overrides:[Tag]=[],bigEndian:Bool=false,iso:UInt16=100) throws -> Data {
         func put<T:FixedWidthInteger>(_ value:T,to data:inout Data) {var v=bigEndian ? value.bigEndian:value.littleEndian;withUnsafeBytes(of:&v){data.append(contentsOf:$0)}}

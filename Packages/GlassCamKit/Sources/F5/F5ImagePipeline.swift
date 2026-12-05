@@ -178,16 +178,12 @@ enum F5Reconstructor {
         // Integer uploads are freed after normalization, before FFT workspaces
         // are allocated. Numerical image processing stays in C++ / Metal.
         let decoded = try normalize(records, directory: source.directory, profile: profile, mainExposure: mainExposure, device: device)
-        let phases = reference.raster.cfa
-        let cfa = phases.map { UInt32($0.color) }
-        let exposure = reference.actualExposure / mainExposure
-        let alpha = phases.map { Float(profile.noise[$0.rawValue].kappa / (exposure * profile.noise[$0.rawValue].gain)) }
-        let beta = phases.map { Float(pow(profile.noise[$0.rawValue].readSigma / (exposure * profile.noise[$0.rawValue].gain), 2)) }
+        let cfa = reference.raster.cfa.map { UInt32($0.color) }
         let registration = try F5CurvatureRegistration(device: device, width: width, height: height, frames: records.count,
-            cfa: cfa, alpha: alpha, beta: beta, raw: decoded.values, kinds: decoded.kinds, progress: { progress($0 * 0.25) })
+            cfa: cfa, noise: decoded.noise, raw: decoded.values, kinds: decoded.kinds, progress: { progress($0 * 0.25) })
         let tiles = support(registration, records: records)
         let prepared = try F5CurvatureBayerSource(device: device, width: width, height: height, frames: records.count, tileSize: 16,
-            cfa: cfa, alpha: alpha, beta: beta, raw: decoded.values, flow: registration.flow, reliability: registration.reliability)
+            cfa: cfa, noise: decoded.noise, raw: decoded.values, kinds: decoded.kinds, flow: registration.flow, reliability: registration.reliability)
         let raster = try F5CurvatureRaster(device: device).reconstruct(source: prepared, scale: scale,
             progress: { progress(0.25 + $0 * 0.75) })
         return (raster, tiles)

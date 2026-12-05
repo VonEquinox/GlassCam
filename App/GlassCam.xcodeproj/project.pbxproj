@@ -8,12 +8,14 @@
 
 /* Begin PBXBuildFile section */
         A09000000000000000000001 /* F5Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = B09000000000000000000001; settings = {COMPILER_FLAGS = "-fno-fast-math"; }; };
+        A09000000000000000000005 /* N7V5Kernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = B09000000000000000000006; settings = {COMPILER_FLAGS = "-fno-fast-math"; }; };
         A09000000000000000000002 /* NativeSharpness.metal in Sources */ = {isa = PBXBuildFile; fileRef = B09000000000000000000003; settings = {COMPILER_FLAGS = "-fno-fast-math -ffp-contract=off"; }; };
         A09000000000000000000003 /* ColorKernels.metal in Sources */ = {isa = PBXBuildFile; fileRef = B09000000000000000000004; settings = {COMPILER_FLAGS = "-fno-fast-math -ffp-contract=off"; }; };
         A09000000000000000000004 /* PeripheralGlassShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = B09000000000000000000005; };
 		A00000000000000000000008 /* Resources/FFCS in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000009 /* Resources/FFCS */; };
 		A00000000000000000000009 /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B00000000000000000000010 /* libz.tbd */; };
         A00000000000000000000046 /* Resources/LUMIX in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000046; };
+        A00000000000000000000047 /* Resources/N7V5 in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000047 /* Resources/N7V5 */; };
         A05000000000000000000001 /* GlassCamKit in Frameworks */ = {isa = PBXBuildFile; productRef = A05000000000000000000003 /* GlassCamKit */; };
 /* End PBXBuildFile section */
 
@@ -25,6 +27,7 @@
 /* End PBXTargetDependency section */
 /* Begin PBXFileReference section */
         B09000000000000000000001 /* F5Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ../Packages/GlassCamKit/Sources/F5/F5Kernels.metal; sourceTree = SOURCE_ROOT; };
+        B09000000000000000000006 /* N7V5Kernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ../Packages/GlassCamKit/Sources/F5/N7V5Kernels.metal; sourceTree = SOURCE_ROOT; };
         B09000000000000000000003 /* NativeSharpness.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ../Packages/GlassCamKit/Sources/ImagingCore/Metal/NativeSharpness.metal; sourceTree = SOURCE_ROOT; };
         B09000000000000000000004 /* ColorKernels.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ../Packages/GlassCamKit/Sources/ImagingCore/Metal/ColorKernels.metal; sourceTree = SOURCE_ROOT; };
         B09000000000000000000005 /* PeripheralGlassShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = ../Packages/GlassCamKit/Sources/Peripheral/PeripheralGlassShaders.metal; sourceTree = SOURCE_ROOT; };
@@ -33,6 +36,7 @@
 		B00000000000000000000010 /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
         B00000000000000000000027 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = GlassCamUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
         B00000000000000000000046 = {isa = PBXFileReference; lastKnownFileType = folder; path = GlassCam/Resources/LUMIX; sourceTree = "<group>"; };
+        B00000000000000000000047 /* Resources/N7V5 */ = {isa = PBXFileReference; lastKnownFileType = folder; path = GlassCam/Resources/N7V5; sourceTree = "<group>"; };
         B09000000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = GlassCamTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -58,6 +62,7 @@
 				C00000000000000000000003 /* Products */,
                 B00000000000000000000009 /* Resources/FFCS */,
                 B00000000000000000000046 /* Resources/LUMIX */,
+                B00000000000000000000047 /* Resources/N7V5 */,
                 C00000000000000000000005,
                 C09000000000000000000002,
 				B00000000000000000000010 /* libz.tbd */,
@@ -68,7 +73,7 @@
             isa = PBXFileSystemSynchronizedRootGroup;
             exceptions = (C04000000000000000000001,);
             explicitFileTypes = {};
-            explicitFolders = (Resources/FFCS, Resources/LUMIX,);
+            explicitFolders = (Resources/FFCS, Resources/LUMIX, Resources/N7V5,);
             path = GlassCam;
             sourceTree = "<group>";
         };
@@ -100,6 +105,7 @@
                 Info.plist,
                 Resources/FFCS,
                 Resources/LUMIX,
+                Resources/N7V5,
             );
             target = E00000000000000000000001;
         };
@@ -173,6 +179,7 @@
 			files = (
 				A00000000000000000000008 /* Resources/FFCS in Resources */,
                 A00000000000000000000046 /* Resources/LUMIX in Resources */,
+                A00000000000000000000047 /* Resources/N7V5 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -230,6 +237,7 @@
 			buildActionMask = 2147483647;
 			files = (
                 A09000000000000000000001 /* F5Kernels.metal in Sources */,
+                A09000000000000000000005 /* N7V5Kernels.metal in Sources */,
                 A09000000000000000000002 /* NativeSharpness.metal in Sources */,
                 A09000000000000000000003 /* ColorKernels.metal in Sources */,
                 A09000000000000000000004 /* PeripheralGlassShaders.metal in Sources */,

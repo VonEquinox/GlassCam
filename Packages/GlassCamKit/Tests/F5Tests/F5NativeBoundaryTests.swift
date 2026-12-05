@@ -55,9 +55,10 @@ struct F5NativeBoundaryTests {
         let raw = try device.upload([Float](repeating: 0.25, count: 8 * 6), label: "Constant Bayer signal")
         let kinds = try device.upload([UInt8](repeating: 0, count: 8 * 6), label: "Normal samples")
         var configuration = gc_f5_curve_registration_config(width: 8, height: 6, frames: 1, cfa: (0,1,1,2),
-            alpha: (0,0,0,0), beta: (1e-6,1e-6,1e-6,1e-6), maximum_bytes: UInt64(device.maximumBytes))
+            maximum_bytes: UInt64(device.maximumBytes))
+        var noise = F5Fixtures.noiseModel()
         var error = gc_f5_curve_error()
-        let context = try #require(gc_f5_curve_registration_create(&configuration,
+        let context = try #require(gc_f5_curve_registration_create(&configuration, &noise,
             Unmanaged.passUnretained(device.device as AnyObject).toOpaque(),
             Unmanaged.passUnretained(device.library as AnyObject).toOpaque(),
             Unmanaged.passUnretained(raw.metal as AnyObject).toOpaque(),

@@ -64,10 +64,10 @@ FFCS 使用 RAW FILE CONVERTER EX 3.0 所附 SILKYPIX 8.1.20.0 的原始整数�
 
 1. 配方缺少 FFCS 设置时采用版本 `3` 的中性默认，并保留已有三个效果开关。— `ImagingCoreTests/RecipeTests.absentFFCSSettings_useNeutralDefaultsWithoutLosingEffects`
 2. 保留的参考 C 构造器的线性、字节及编码阶段结果与显式中性配置一致。— `test_ffcs_defaults.test_default_linear_and_preview_equal_explicit_neutral`、`test_ffcs_defaults.test_default_encoded_stages_equal_explicit_neutral`
-3. 各表族与风格阶段结果符合冻结的 FFCS 0.2.0 golden 及其数值容差。— `test_ffcs_source.test_frozen_native_stage_matches_reference`、`test_switch_encoded_stage_matches_reference`、`test_mobile_linear_output_matches_both_reference_input_domains`
+3. 保留的 revision 2 参考路径中，各表族与风格阶段结果符合冻结的 FFCS 0.2.0 golden 及其数值容差。— `test_ffcs_source.test_frozen_native_stage_matches_reference`、`test_switch_encoded_stage_matches_reference`、`test_mobile_linear_output_matches_both_reference_input_domains`
 4. 颗粒和锐化开关只旁路对应阶段，保持原风格系数不变，零系数保持无效果。— `NativeTests/ffcs_effect_switches_test`
 5. FFCS 忽略额外裁剪标志，即使配方同时保存 HNCS square-crop 设置。— `ImagingCoreTests/RecipeTests.extraCrop_onlyAffectsActiveHNCSSquarePreset`
-6. 带足 halo 的分条结果与完整帧输出逐位相同。— `test_ffcs_strips.test_strips_match_full_frame`
+6. revision 2 CPU 参考路径带足 halo 的分条结果与完整帧输出逐位相同。— `test_ffcs_strips.test_strips_match_full_frame`
 7. 无效条带和缺失 halo 的请求返回诊断并保持输出缓冲原值。— `test_ffcs_strips.test_invalid_strip_preserves_output_and_returns_diagnostic`
 8. 中性和参考调整配方的完整源导出符合整图基准与编码容差。— `ImagingCoreTests/ImagePipelineTests.fullSourceExport_matchesWholeFrameAndDirectEncoding`
 9. 配置变化更新缓存身份，替换缓存后旧上下文仍能完成处理。— `ImagingCoreTests/ContextCacheTests.ffcsChangedRequest_keepsAllRequestedSettings`、`replacedFFCSEntry_keepsInFlightNativeOwnerUsable`
@@ -92,7 +92,7 @@ FFCS 使用 RAW FILE CONVERTER EX 3.0 所附 SILKYPIX 8.1.20.0 的原始整数�
 
 处理配方的 `ffcs` 对象保存 `renderRevision`、`cameraFamily`、`applyReferenceAdjustments`、`sharpenRadius`。新拍摄使用版本 `3`；版本 `2` 保留原参考算法与既有 golden。公共 `pipelineRevision` 当前为 `2`，旧 JSON 缺少该字段时恢复为 `1`。
 
-[FFCS 数值夹具](../../tests/fixtures/ffcs/README.md) 区分当前 `ffcs-v020-stage-goldens.json` 与旧编码 RGB 阶段夹具的版本和来源；测试消费冻结数据。
+[FFCS 数值夹具](../../tests/fixtures/ffcs/README.md) 中，`native-mapping-vectors.zip` 约束当前 revision 3 的原厂整数映射与浮点输入桥；`ffcs-v020-stage-goldens.json` 保留 FFCS 0.2.0 参考阶段，使用各自的测试入口消费冻结数据。
 
 ## 已知限制
 

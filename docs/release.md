@@ -37,9 +37,9 @@ python3 scripts/iphone_release.py --refresh-signing --install-device DEVICE_ID
 
 ### 验收
 
-离线验收运行[测试说明](testing.md)中的 `make test`、`make test-ui` 与未签名 Release，覆盖 C++ Release／sanitizer、ctypes 数值 golden、SwiftPM 真实 Metal、App 单元与 UI 操作。原生与 GPU 代码按 [ADR 0017](adr/0017-native-and-metal-contracts.md) 验收。
+离线验收针对待交付的实际工作树，预先准备 Xcode、Python 3.12 及依赖缓存和已有模拟器运行时，再运行[测试说明](testing.md)中的 `UV_OFFLINE=1 make test`、`make test-ui` 与未签名 Release，覆盖 C++ Release／sanitizer、ctypes 数值 golden、SwiftPM 真实 Metal、App 单元与 UI 操作。原生与 GPU 代码按 [ADR 0017](adr/0017-native-and-metal-contracts.md) 验收；研究仓库的冻结源码记录按各自来源和文件哈希识别。
 
-有三镜头 ProRAW 时通过 `GLASSCAM_DNG_DIR` 开启 `make test-baseline`；已有 Bayer 素材通过 `GLASSCAM_BAYER_REPLAY` 开启六种模式与色彩导出组合，可用 `GLASSCAM_BAYER_ARCHIVE` 检查调色前归档。资源、夹具与输出变量的完整边界见[测试说明](testing.md)，素材与诊断产物保存在产品仓库外。
+有三镜头 ProRAW 时通过 `GLASSCAM_DNG_DIR` 开启 `make test-baseline`。Bayer 回放使用 `GLASSCAM_BAYER_REPLAY` 配合 `make test-swift`，覆盖单帧／七帧与三个色彩引擎；可用 `GLASSCAM_BAYER_ARCHIVE` 检查 Balanced 的调色前归档。独立合成归档检查需同时设置 `GLASSCAM_RAW_SCENE_REPLAY`、`GLASSCAM_RAW_SCENE_OUTPUT`，N7V5 完整归档与分阶段数值对拍通过 `GLASSCAM_N7V5_WEIGHTS` 与 `GLASSCAM_N7V5_PARITY_DIR` 开启，均由 `make test-swift` 运行。资源、可写素材副本与输出目录的完整条件见[测试说明](testing.md)，素材与诊断产物保存在产品仓库外。
 
 模拟器测试默认从已有可用的 iOS 27 或更高版本 iPhone 模拟器中选择，优先已启动项；也可显式设置 `SIMULATOR_ID`。入口不创建模拟器或安装运行时。
 
@@ -52,19 +52,19 @@ python3 scripts/iphone_release.py --refresh-signing --install-device DEVICE_ID
 5. 检查屏幕和硬件快门共用入口、模态页不接管按键、真实曝光结束触觉、Speed 微暗及 Balanced 持稳反馈。
 6. 检查跨启动最近回看、高清淡入、缩放与下拉关闭、拍摄参数及分享接收端；检查实时准入提示、设置恢复、外围玻璃和持续拍摄的内存、耗时与热状态。
 
-需要自动化收集真机证据时，使用 `GlassCam-research` 的 `device-acceptance/`。该目录保留来源提交、完整 UI 方法和独立项目准备／构建说明；产品仓库的 UI target 只运行模拟器流程。
+真机证据记录实际源码、设备与系统版本、输入、操作和输出，按上述当前检查项采集并保存在研究仓库。产品仓库的 UI target 运行模拟器流程。
 
 ## 不变量
 
-1. 发布候选的 HNCS 数值输出保持固定参考值。— `tests/numeric/test_native_core.py::test_original_native_golden_vectors_match`
-2. 发布候选的 FFCS 分条处理保持整图结果，LUMIX 插值保持固定参考值。— `tests/numeric/test_ffcs_strips.py::test_strips_match_full_frame`、`tests/numeric/test_lumix_reference.py::test_rgb12_interpolation_matches_native_vectors`
-3. 更新后的处理逻辑能读写已有单张及 F5 拍摄记录，保持固定 JSON 字节。— `F5Tests/currentJournal_decodeEncodePreservesBytes`
+1. 保留的 HNCS CPU 参考核保持固定数值输出。— `tests/numeric/test_native_core.py::test_original_native_golden_vectors_match`
+2. 保留的 FFCS revision 2 CPU 参考分条保持整图结果，LUMIX 插值保持固定参考值。— `tests/numeric/test_ffcs_strips.py::test_strips_match_full_frame`、`tests/numeric/test_lumix_reference.py::test_rgb12_interpolation_matches_native_vectors`
+3. 支持的单文件、F5 和规范化 Speed 固定记录经编解码保持 JSON 字节。— `F5Tests/currentJournal_decodeEncodePreservesBytes`
 4. 恢复到相册保存结果未知时，继续保存必须由用户明确选择。— `CaptureTests/RecoveryTests.unknownSave_requiresExplicitResolution`
 5. 两槽重启后恢复各自快照且串行处理，缓存恢复按确认时间选择最近成片。— `CaptureTests/CaptureQueueTests.restartingQueue_recoversBothFrozenSlotsSerially`、`CaptureTests/LatestReviewTests.recoveringOlderReceipt_doesNotReplaceMoreRecentlyConfirmedPhoto`
 
 ## 数据与版本
 
-发布按当前首版模式与数据约定验收，不为历史版本额外保留兼容层。当前可接纳的照片按记录中的处理配方和管线版本恢复；具体格式见[拍摄与恢复](capture-and-recovery.md)及[F5](f5.md)。构建日志和签名、安装结果保存在指定产物目录，不作为产品数据写入仓库。
+发布按当前 Speed／Balanced 模式与数据约定验收。可接纳的照片按记录中的处理配方和管线版本恢复，保留的旧参考与固定记录使用各自测试入口；具体格式见[拍摄与恢复](capture-and-recovery.md)及[F5](f5.md)。构建日志和签名、安装结果保存在指定产物目录，不作为产品数据写入仓库。
 
 ## 已知限制
 

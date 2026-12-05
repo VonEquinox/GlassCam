@@ -31,9 +31,10 @@ void check(bool condition, int status, const char *message) {
 }
 struct Parameters { simd_uint4 shape; simd_float4 policy; };
 static_assert(sizeof(Parameters) == 32);
-enum Kernel { forward, phases, normals, lowBand, colorPrior, solve, inversePatch32, inversePatch64, accumulate, normalize, kernelCount };
+enum Kernel { forward, phases, normals, lowBand, colorPrior, solve, inversePatch32, inverseRows64, inversePatch64, accumulate, normalize, kernelCount };
 constexpr const char *kernelNames[] = {"f5_curve_forward", "f5_curve_phases", "f5_curve_normals", "f5_curve_low_band", "f5_curve_color_prior", "f5_curve_solve",
-    "f5_curve_inverse_patch_32", "f5_curve_inverse_patch_64", "f5_curve_accumulate", "f5_curve_normalize"};
+    "f5_curve_inverse_patch_32", "f5_curve_inverse_rows_64", "f5_curve_inverse_patch_64", "f5_curve_accumulate", "f5_curve_normalize"};
+constexpr size_t inverse64Rows = 33, inverse64Lines = 8;
 
 struct Workspace {
     id<MTLBuffer> samples, models, channels, means, precision, statistics, low, observations, phases, normals, spectrum, output, failure;
@@ -77,7 +78,7 @@ struct gc_f5_curvature {
         for (unsigned i = 0; i < kernelCount; ++i) {
             if (!c.width && i >= accumulate) break;
             if (!c.automatic_color_prior && (i == lowBand || i == colorPrior)) continue;
-            if ((i == inversePatch32 && c.scale != 1) || (i == inversePatch64 && c.scale != 2)) continue;
+            if ((i == inversePatch32 && c.scale != 1) || ((i == inverseRows64 || i == inversePatch64) && c.scale != 2)) continue;
             NSError *error = nil;
             id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:kernelNames[i]]];
             check(function != nil, 2, "A curvature Metal function is missing.");
@@ -96,7 +97,8 @@ struct gc_f5_curvature {
                 slot->statistics = allocate(b * 8 * 4, @"F5 guide signal and noise statistics", true);
                 slot->low = allocate(b * 64 * 16, @"F5 aligned low-band colour samples");
             }
-            slot->observations = allocate(rows * 256 * 8, @"F5 observed spectra");
+            const size_t inverseScratch = c.scale == 2 ? b * 3 * inverse64Rows * side * 8 : 0;
+            slot->observations = allocate(std::max(rows * 256 * 8, inverseScratch), @"F5 observed spectra and inverse rows");
             slot->phases = allocate(rows * 48 * 8, @"F5 phase factors");
             slot->normals = allocate(b * 4 * 48 * 8, @"F5 data normal blocks");
             slot->spectrum = allocate(b * 3 * 1024 * 8, @"F5 reconstructed spectra");
@@ -168,7 +170,7 @@ struct gc_f5_curvature {
         [encoder setComputePipelineState:pipeline];
         unsigned index = 0;
         for (auto buffer : buffers) [encoder setBuffer:buffer offset:0 atIndex:index++];
-        [encoder setBytes:parameters length:bytes atIndex:index];
+        if (bytes) [encoder setBytes:parameters length:bytes atIndex:index];
         [encoder dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
         [encoder endEncoding];
     }
@@ -203,8 +205,14 @@ struct gc_f5_curvature {
         dispatch(s.command, normals, (patches * 4 * 48 + 255) / 256, 256, {s.models, s.channels, s.phases, s.normals}, &p, sizeof(p));
         dispatch(s.command, solve, patches, 256, {s.observations, s.models, s.channels, s.phases, s.normals,
             s.means, s.precision, s.spectrum, s.failure}, &p, sizeof(p));
-        dispatch(s.command, config.scale == 1 ? inversePatch32 : inversePatch64, patches * 3, side * 4,
-                 {s.spectrum, s.output, s.failure}, &p, sizeof(p));
+        if (config.scale == 1) {
+            dispatch(s.command, inversePatch32, patches * 3, side * 4, {s.spectrum, s.output, s.failure}, &p, sizeof(p));
+        } else {
+            dispatch(s.command, inverseRows64, patches * 3 * ((inverse64Rows + inverse64Lines - 1) / inverse64Lines),
+                     inverse64Lines * 32, {s.spectrum, s.observations}, nullptr, 0);
+            dispatch(s.command, inversePatch64, patches * 3 * (side / inverse64Lines),
+                     inverse64Lines * 32, {s.observations, s.output, s.failure}, nullptr, 0);
+        }
         if (origin) {
             const simd_uint4 shape{config.width * config.scale, config.height * config.scale, config.scale, 64 * config.scale};
             const simd_int4 placement{origin->x, origin->y, int32_t(patches), 0};

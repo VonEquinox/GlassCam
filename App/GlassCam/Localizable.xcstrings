@@ -141,6 +141,26 @@
         }
       }
     },
+    "7 RAW frames and N7V5 result saved (Photos & Files).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7 张 RAW 与 N7V5 合成结果已保存（相册与文件）。"
+          }
+        }
+      }
+    },
+    "7 RAW frames and N7V5 result saved to Files.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "7 张 RAW 与 N7V5 合成结果已保存至文件。"
+          }
+        }
+      }
+    },
     "AE/AF": {
       "localizations": {
         "zh-Hans": {
@@ -237,6 +257,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用已保存的设置，自动保存 HDR 照片"
+          }
+        }
+      }
+    },
+    "Applying lens & color transform…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在应用镜头与色彩变换…"
           }
         }
       }
@@ -491,6 +521,16 @@
         }
       }
     },
+    "Capture & fuse 7 RAW (N7V5)": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拍 7 张并 N7V5 合成"
+          }
+        }
+      }
+    },
     "Capture complete. You can move the camera.": {
       "localizations": {
         "zh-Hans": {
@@ -521,12 +561,32 @@
         }
       }
     },
+    "Captures 7 equal-exposure Bayer RAW frames, runs N7V5 2× fusion, and keeps all 7 RAWs plus the final result in Files → GlassCam → RAWCaptures.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拍摄 7 张等曝光 Bayer RAW 并执行 N7V5 2× 合成，保留全部 7 张 RAW 与最终结果至「文件 → GlassCam → RAWCaptures」。"
+          }
+        }
+      }
+    },
     "Capturing %lld Bayer RAW frame(s)…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "正在拍摄 %lld 张 Bayer RAW，请保持稳定…"
+          }
+        }
+      }
+    },
+    "Capturing 7 RAW frames for N7V5…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在拍摄 7 张 N7V5 RAW…"
           }
         }
       }
@@ -791,6 +851,16 @@
         }
       }
     },
+    "Decoding & aligning 7 RAW frames…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在解码并配准 7 张 RAW…"
+          }
+        }
+      }
+    },
     "Deep Contrast": {
       "localizations": {
         "zh-Hans": {
@@ -877,6 +947,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "动态黑白"
+          }
+        }
+      }
+    },
+    "Encoding & saving N7V5 results…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在编码并保存 N7V5 结果…"
           }
         }
       }
@@ -1291,6 +1371,16 @@
         }
       }
     },
+    "Loading N7V5 weights…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加载 N7V5 权重…"
+          }
+        }
+      }
+    },
     "Lock focus and exposure": {
       "localizations": {
         "zh-Hans": {
@@ -1377,6 +1467,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "单色黑白"
+          }
+        }
+      }
+    },
+    "N7V5 fusion complete.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "N7V5 合成完成。"
           }
         }
       }
@@ -2041,6 +2141,26 @@
         }
       }
     },
+    "Running N7V5 2× fusion…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行 N7V5 2× 合成…"
+          }
+        }
+      }
+    },
+    "Running N7V5 2× neural fusion…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在执行 N7V5 2× 神经合成…"
+          }
+        }
+      }
+    },
     "Sample recording keeps five original RAW files and metadata in Files. It does not certify image quality or save a finished photo.": {
       "localizations": {
         "zh-Hans": {
@@ -2137,6 +2257,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "照片已保存到系统相册。请轻点“重试”，完成回看副本和恢复记录的保存。"
+          }
+        }
+      }
+    },
+    "Saving N7V5 result to Photos…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在将 N7V5 结果保存到相册…"
           }
         }
       }
@@ -2597,6 +2727,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法打开保留的原片，文件已留存。"
+          }
+        }
+      }
+    },
+    "The seven-frame N7V5 RAW set is incomplete.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "N7V5 七帧 RAW 素材不完整。"
           }
         }
       }

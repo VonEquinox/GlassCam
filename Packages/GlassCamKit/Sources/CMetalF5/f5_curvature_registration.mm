@@ -27,6 +27,7 @@ enum Kernel { fftLoad, fftStage, fftBand, grayStore, gaussianV, gaussianH, upsca
 constexpr const char *names[] = {"f5_reg_fft_load","f5_reg_fft_stage","f5_reg_fft_band","f5_reg_gray_store",
     "f5_reg_gaussian_v","f5_reg_gaussian_h","f5_reg_upscale","f5_reg_block_match","f5_reg_ic",
     "f5_reg_local_stats","f5_reg_robustness","f5_reg_local_min","f5_reg_identity","f5_reg_summary"};
+constexpr unsigned noiseBins = 512, noiseStride = noiseBins + 2;
 struct Level { uint32_t width,height; id<MTLBuffer> pixels; };
 }
 
@@ -47,7 +48,7 @@ struct gc_f5_curve_registration {
         check(buffer!=nil,2,"Cannot allocate Bayer registration workspace."); buffer.label=label; allocated+=buffer.length; return buffer;
     }
     void release(__strong id<MTLBuffer> &buffer) { allocated-=buffer.length; buffer=nil; }
-    gc_f5_curve_registration(const gc_f5_curve_registration_config &c,void *d,void *l,void *r,void *k):config(c) {
+    gc_f5_curve_registration(const gc_f5_curve_registration_config &c,const gc_f5_curve_noise *noise,void *d,void *l,void *r,void *k):config(c) {
         check(c.width>=4 && c.height>=4 && c.width<=16384 && c.height<=16384 && !(c.width%2) && !(c.height%2) &&
               c.frames>=1 && c.frames<=7,1,"Invalid Bayer registration dimensions.");
         device=(__bridge id<MTLDevice>)d; id<MTLLibrary> library=(__bridge id<MTLLibrary>)l;
@@ -55,8 +56,16 @@ struct gc_f5_curve_registration {
         check(device && library && raw && kinds && raw.device==device && kinds.device==device &&
               raw.length>=size_t(c.width)*c.height*c.frames*4 && kinds.length>=size_t(c.width)*c.height*c.frames,
               1,"Incomplete Bayer registration inputs.");
-        for(unsigned p=0;p<4;++p)check(c.cfa[p]<3 && std::isfinite(c.alpha[p]) && c.alpha[p]>=0 && std::isfinite(c.beta[p]) && c.beta[p]>0,
-                                      1,"Invalid Bayer registration noise model.");
+        check(noise!=nullptr,1,"Missing Bayer registration noise models.");
+        unsigned count[3]={};
+        for(unsigned phase=0;phase<4;++phase) {
+            check(c.cfa[phase]<3,1,"Invalid Bayer registration phase.");
+            ++count[c.cfa[phase]];
+            for(unsigned frame=0;frame<c.frames;++frame)
+                check(std::isfinite(noise[frame].alpha[phase]) && noise[frame].alpha[phase]>=0 &&
+                      std::isfinite(noise[frame].beta[phase]) && noise[frame].beta[phase]>0,1,"Invalid Bayer registration noise model.");
+        }
+        check(count[0]==1 && count[1]==2 && count[2]==1,1,"Registration requires a Bayer color pattern.");
         queue=[device newCommandQueue]; check(queue!=nil,2,"Cannot create Bayer registration queue.");
         for(unsigned i=0;i<kernelCount;++i) {
             if(c.frames==1 && i!=identity && i!=summary)continue;
@@ -91,23 +100,34 @@ struct gc_f5_curve_registration {
         workFlow[0]=allocate(size_t(columns)*rows*8,@"Bayer coarse flow ping"); workFlow[1]=allocate(workFlow[0].length,@"Bayer coarse flow pong");
         referenceMean=allocate(half*16,@"Bayer reference RGB means"); referenceVariance=allocate(half*16,@"Bayer reference RGB variances");
         movingMean=allocate(half*16,@"Bayer comparison RGB means"); robust=allocate(half*4,@"Bayer reliability before local minimum");
-        noiseLUT=allocate(512*16,@"Bayer square-root noise moments",true);
+        noiseLUT=allocate(size_t(c.frames)*noiseStride*16,@"Bayer square-root noise moments by frame",true);
         auto *table=static_cast<simd_float4 *>(noiseLUT.contents);
-        double alpha[3]={},beta[3]={}; unsigned count[3]={};
-        for(unsigned p=0;p<4;++p){unsigned channel=c.cfa[p];alpha[channel]+=c.alpha[p];beta[channel]+=c.beta[p];++count[channel];}
-        check(count[0]==1 && count[1]==2 && count[2]==1,1,"Registration requires a Bayer color pattern.");
-        for(unsigned channel=0;channel<3;++channel){alpha[channel]/=double(count[channel])*count[channel];beta[channel]/=double(count[channel])*count[channel];}
-        for(unsigned bin=0;bin<512;++bin) {
-            const double signal=std::pow(double(bin)/511,2); double total=0;
-            for(unsigned channel=0;channel<3;++channel) {
-                const double sigma=std::sqrt(alpha[channel]*signal+beta[channel]); double mass=0,mean=0,second=0;
-                for(int j=-64;j<=64;++j) {
-                    const double z=j*.125,weight=std::exp(-.5*z*z),sample=std::clamp(signal+sigma*z,0.0,1.0);
-                    mass+=weight;mean+=weight*std::sqrt(sample);second+=weight*sample;
-                }
-                mean/=mass;total+=std::max(0.0,second/mass-mean*mean);
+        double weights[129],mass=0;
+        for(int j=-64;j<=64;++j) { const double z=j*.125; weights[j+64]=std::exp(-.5*z*z);mass+=weights[j+64]; }
+        for(unsigned frame=0;frame<c.frames;++frame) {
+            double alpha[3]={},beta[3]={};
+            for(unsigned phase=0;phase<4;++phase) {
+                unsigned channel=c.cfa[phase];alpha[channel]+=noise[frame].alpha[phase];beta[channel]+=noise[frame].beta[phase];
             }
-            table[bin]={float(total*8/9),float(total*2/9),0,0};
+            for(unsigned channel=0;channel<3;++channel) {
+                alpha[channel]/=double(count[channel])*count[channel];beta[channel]/=double(count[channel])*count[channel];
+            }
+            auto *moments=table+frame*noiseStride;
+            moments[noiseBins]={float(alpha[0]),float(alpha[1]),float(alpha[2]),0};
+            moments[noiseBins+1]={float(beta[0]),float(beta[1]),float(beta[2]),0};
+            for(unsigned bin=0;bin<noiseBins;++bin) {
+                const double root=double(bin)/(noiseBins-1),signal=root*root;
+                simd_float4 variance={};
+                for(unsigned channel=0;channel<3;++channel) {
+                    const double sigma=std::sqrt(alpha[channel]*signal+beta[channel]); double mean=0,second=0;
+                    for(int j=-64;j<=64;++j) {
+                        const double sample=std::max(signal+sigma*j*.125,0.0),weight=weights[j+64];
+                        mean+=weight*std::sqrt(sample);second+=weight*sample;
+                    }
+                    mean/=mass;variance[channel]=float(std::max(0.0,second/mass-mean*mean));
+                }
+                moments[bin]=variance;
+            }
         }
     }
     void dispatch(id<MTLCommandBuffer> command,Kernel kernel,size_t groups,size_t threads,std::initializer_list<id<MTLBuffer>> buffers,
@@ -168,7 +188,7 @@ struct gc_f5_curve_registration {
         if(config.frames>1) {
             pyramid(0,reference);cancelled();
             command=[queue commandBuffer];p.control.w=1;std::memcpy(&p.previous,config.cfa,16);
-            dispatch(command,localStats,(size_t(config.width/2)*(config.height/2)+255)/256,256,{raw,referenceMean,referenceVariance},&p,sizeof(p));wait(command);
+            dispatch(command,localStats,(size_t(config.width/2)*(config.height/2)+255)/256,256,{raw,kinds,referenceMean,referenceVariance},&p,sizeof(p));wait(command);
             for(unsigned f=1;f<config.frames;++f) {
                 @autoreleasepool {
                     cancelled();pyramid(f,moving);cancelled();
@@ -194,8 +214,7 @@ struct gc_f5_curve_registration {
                     blit=[command blitCommandEncoder];check(blit!=nil,2,"Cannot retain Bayer motion.");
                     [blit copyFromBuffer:workFlow[current] sourceOffset:0 toBuffer:flow destinationOffset:size_t(f)*columns*rows*8 size:size_t(columns)*rows*8];[blit endEncoding];
                     p.grid={columns,rows,16,0};p.control.w=0;std::memcpy(&p.previous,config.cfa,16);
-                    dispatch(command,localStats,(size_t(config.width/2)*(config.height/2)+255)/256,256,{raw,movingMean,referenceVariance},&p,sizeof(p));
-                    simd_uint4 cfa;std::memcpy(&cfa,config.cfa,16);p.previous=cfa;
+                    dispatch(command,localStats,(size_t(config.width/2)*(config.height/2)+255)/256,256,{raw,kinds,movingMean,referenceVariance},&p,sizeof(p));
                     dispatch(command,robustness,(size_t(config.width/2)*(config.height/2)+255)/256,256,
                              {referenceMean,referenceVariance,movingMean,flow,noiseLUT,robust},&p,sizeof(p));
                     dispatch(command,localMinimum,(size_t(config.width/2)*(config.height/2)+255)/256,256,{robust,reliability},&p,sizeof(p));wait(command);
@@ -211,8 +230,9 @@ struct gc_f5_curve_registration {
         cancelled();raw=nil;kinds=nil;if(callbacks && callbacks->progress)callbacks->progress(callbacks->context,1);
     }
 };
-extern "C" gc_f5_curve_registration *gc_f5_curve_registration_create(const gc_f5_curve_registration_config *c,void *d,void *l,void *r,void *k,gc_f5_curve_error *error) {
-    if(error)*error={};try{@autoreleasepool{check(c!=nullptr,1,"Missing Bayer registration configuration.");return new gc_f5_curve_registration(*c,d,l,r,k);}}
+extern "C" gc_f5_curve_registration *gc_f5_curve_registration_create(const gc_f5_curve_registration_config *c,const gc_f5_curve_noise *noise,
+    void *d,void *l,void *r,void *k,gc_f5_curve_error *error) {
+    if(error)*error={};try{@autoreleasepool{check(c!=nullptr,1,"Missing Bayer registration configuration.");return new gc_f5_curve_registration(*c,noise,d,l,r,k);}}
     catch(const Failure &e){record(error,e.status,e.message);}catch(const std::bad_alloc &){record(error,2,"Cannot allocate Bayer registration.");}
     catch(const std::exception &e){record(error,1,e.what());}return nullptr;
 }

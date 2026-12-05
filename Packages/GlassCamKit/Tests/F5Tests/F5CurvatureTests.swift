@@ -28,6 +28,73 @@ struct F5CurvatureTests {
         }
         return .init(planes: planes, mean: means, colorPrecision: [1e-4, 0, 0, 0, 1e-4, 0, 0, 0, 1e-4])
     }
+    @Test func inverse64WithShaderValidation_matchesAnalyticSpectra() throws {
+        let device = try device()
+        let nativeSide = 32, side = 64, linesPerGroup = 8, channels = 3
+        let spectrumSize = nativeSide * nativeSide, nyquist = nativeSide / 2
+        let dc = SIMD3<Double>(0.125, -0.25, 1.25)
+        let amplitude = SIMD3<Double>(0.0625, 0.125, 0.25)
+        let sineFrequency = SIMD2<Int>(3, -5), greenVerticalFrequency = 2
+        var spectrum = [SIMD2<Float>](repeating: .zero, count: channels * spectrumSize)
+        func setCoefficient(_ channel: Int, _ kx: Int, _ ky: Int, _ coefficient: SIMD2<Double>) {
+            let column = (kx + nativeSide) % nativeSide, row = (ky + nativeSide) % nativeSide
+            spectrum[channel * spectrumSize + row * nativeSide + column] = SIMD2<Float>(coefficient * Double(spectrumSize))
+        }
+        for channel in 0..<channels { setCoefficient(channel, 0, 0, .init(dc[channel], 0)) }
+        setCoefficient(0, sineFrequency.x, sineFrequency.y, .init(0, -amplitude.x / 2))
+        setCoefficient(0, -sineFrequency.x, -sineFrequency.y, .init(0, amplitude.x / 2))
+        setCoefficient(1, nyquist, greenVerticalFrequency, .init(amplitude.y / 2, 0))
+        setCoefficient(1, nyquist, -greenVerticalFrequency, .init(amplitude.y / 2, 0))
+        setCoefficient(2, nyquist, nyquist, .init(amplitude.z, 0))
+        let frequencyRows = nativeSide + 1
+        let input = try device.upload(spectrum, label: "Analytic RGB spectra")
+        let intermediate = try device.allocate(channels * frequencyRows * side * MemoryLayout<SIMD2<Float>>.stride, label: "Inverse rows")
+        let output = try device.allocate(side * side * MemoryLayout<SIMD4<Float>>.stride, label: "Synthesized RGBA")
+        let failure = try device.upload([UInt32(0)], label: "Inverse failure flag")
+        let pipelines = try ["f5_curve_inverse_rows_64", "f5_curve_inverse_patch_64"].map { name in
+            let function = try #require(device.library.makeFunction(name: name))
+            let descriptor = MTLComputePipelineDescriptor()
+            descriptor.computeFunction = function
+            descriptor.shaderValidation = .enabled
+            return try device.device.makeComputePipelineState(descriptor: descriptor, options: [], reflection: nil)
+        }
+        let rowGroups = (frequencyRows + linesPerGroup - 1) / linesPerGroup
+        let columnGroups = side / linesPerGroup
+
+        let command = try #require(device.queue.makeCommandBuffer())
+        let passes: [(groups: Int, buffers: [F5MetalBuffer])] = [(rowGroups, [input, intermediate]), (columnGroups, [intermediate, output, failure])]
+        for (pipeline, pass) in zip(pipelines, passes) {
+            let encoder = try #require(command.makeComputeCommandEncoder())
+            encoder.setComputePipelineState(pipeline)
+            for (index, buffer) in pass.buffers.enumerated() { encoder.setBuffer(buffer.metal, offset: 0, index: index) }
+            encoder.dispatchThreadgroups(MTLSize(width: channels * pass.groups, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: linesPerGroup * side / 2, height: 1, depth: 1))
+            encoder.endEncoding()
+        }
+        command.commit()
+        command.waitUntilCompleted()
+
+        try #require(command.status == .completed)
+        let pixels = output.metal.contents().assumingMemoryBound(to: SIMD4<Float>.self)
+        let maximumError = (0..<(side * side)).reduce(0.0) { error, index in
+            let x = (Double(index % side) + 0.5) / 2 - 0.5
+            let y = (Double(index / side) + 0.5) / 2 - 0.5
+            let angle = 2 * Double.pi / Double(nativeSide)
+            let expected = SIMD4(
+                dc.x + amplitude.x * sin(angle * (Double(sineFrequency.x) * x + Double(sineFrequency.y) * y)),
+                dc.y + amplitude.y * cos(.pi * x) * cos(angle * Double(greenVerticalFrequency) * y),
+                dc.z + amplitude.z * cos(.pi * x) * cos(.pi * y), 1)
+            let actual = SIMD4<Double>(pixels[index])
+            let residual = actual - expected
+            return max(error, abs(residual.x), abs(residual.y), abs(residual.z), abs(residual.w))
+        }
+        let instrumentedBudget = 16 * 1024
+        let threadgroupBytes = pipelines.map(\.staticThreadgroupMemoryLength).max() ?? 0
+        let inverseTolerance = 2e-6 // FP32 roundoff for these unit-scale inverse butterflies.
+        #expect(threadgroupBytes <= instrumentedBudget)
+        #expect(failure.metal.contents().assumingMemoryBound(to: UInt32.self).pointee == 0)
+        #expect(maximumError < inverseTolerance)
+    }
     @Test(arguments: [[UInt32(0), 1, 1, 2], [UInt32(2), 1, 1, 0]], [1, 2])
     func constantBayer_preservesCameraColor(pattern: [UInt32], scale: Int) throws {
         let device = try device()

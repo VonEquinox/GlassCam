@@ -80,13 +80,18 @@ final class CaptureWorkflowUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
         settings.tap()
         XCTAssertFalse(app.buttons["settings.raw.record11"].exists)
+        XCTAssertFalse(app.buttons["settings.raw.recordN7V5"].exists)
         let advanced = app.buttons["settings.advanced"]
         XCTAssertTrue(advanced.waitForExistence(timeout: 10))
         advanced.tap()
         let samples = app.buttons["settings.raw.record11"]
+        let n7v5 = app.buttons["settings.raw.recordN7V5"]
         let scene = app.buttons["settings.raw.recordScene"]
         XCTAssertTrue(samples.waitForExistence(timeout: 10))
+        XCTAssertTrue(n7v5.exists)
         XCTAssertTrue(scene.exists)
+        XCTAssertGreaterThan(n7v5.frame.minY, samples.frame.minY)
+        XCTAssertLessThan(n7v5.frame.minY, scene.frame.minY)
 #else
         throw XCTSkip("This check is restricted to a simulator.")
 #endif

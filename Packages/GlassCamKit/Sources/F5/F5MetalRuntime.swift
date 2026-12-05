@@ -82,6 +82,26 @@ final class F5MetalDevice {
         allocatedBytes += bytes; peakBytes = max(peakBytes, allocatedBytes)
         return F5ExternalMetalAllocation { self.release(bytes) }
     }
+    func loadN7V5Library(shaderURL: URL? = nil) throws -> MTLLibrary {
+        if let shaderURL {
+            let options = MTLCompileOptions()
+            options.mathMode = .safe
+            options.mathFloatingPointFunctions = .precise
+            options.languageVersion = .version3_1
+            return try device.makeLibrary(source: String(contentsOf: shaderURL, encoding: .utf8), options: options)
+        }
+        if library.functionNames.contains("n7v5_unfold") {
+            return library
+        }
+        if let bundled = Bundle.module.url(forResource: "N7V5Kernels", withExtension: "metal") {
+            let options = MTLCompileOptions()
+            options.mathMode = .safe
+            options.mathFloatingPointFunctions = .precise
+            options.languageVersion = .version3_1
+            return try device.makeLibrary(source: String(contentsOf: bundled, encoding: .utf8), options: options)
+        }
+        throw F5Failure(.unsupportedRAW, "N7V5's Metal library is missing from the application.")
+    }
 }
 
 struct F5GPUFrame {

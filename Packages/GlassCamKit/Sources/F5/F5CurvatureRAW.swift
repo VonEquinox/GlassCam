@@ -7,6 +7,7 @@ import CMetalF5
 final class F5CurvatureRAW {
     let width, height, frames: Int
     let device: F5MetalDevice
+    let noise: [gc_f5_curve_noise]
     private let handle: OpaquePointer
     private let allocation: F5ExternalMetalAllocation
 
@@ -37,6 +38,7 @@ final class F5CurvatureRAW {
         }
         let retained: F5ExternalMetalAllocation
         var temporary: F5ExternalMetalAllocation?
+        var noiseModels: [gc_f5_curve_noise] = []
         do {
             temporary = try device.retainExternalAllocation(Int(gc_f5_curve_raw_allocated_bytes(raw)))
             for index in 0..<count {
@@ -54,6 +56,7 @@ final class F5CurvatureRAW {
                             bytes.baseAddress, UInt32(bytes.count), &error)
                     }
                     try F5CurvatureNative.check(error)
+                    noiseModels.append(Self.normalizedNoise(uniforms))
                 }
             }
             _ = gc_f5_curve_raw_repair(raw, &error)
@@ -62,13 +65,27 @@ final class F5CurvatureRAW {
             temporary = nil
             retained = try device.retainExternalAllocation(Int(gc_f5_curve_raw_allocated_bytes(raw)))
         } catch { gc_f5_curve_raw_destroy(raw); throw error }
-        handle = raw; allocation = retained
+        handle = raw; allocation = retained; noise = noiseModels
     }
 
     deinit { gc_f5_curve_raw_destroy(handle) }
 
     var values: F5MetalBuffer { borrowed(gc_f5_curve_raw_values(handle)) }
     var kinds: F5MetalBuffer { borrowed(gc_f5_curve_raw_kinds(handle)) }
+
+    private static func normalizedNoise(_ frame: F5GPUFrame) -> gc_f5_curve_noise {
+        let quantization = F5BayerModel.quantizationVariance(whiteScale: Double(frame.scale.y), codeDivisor: frame.extra2.w)
+        var alpha = SIMD4<Float>.zero, beta = SIMD4<Float>.zero
+        for phase in 0..<4 {
+            let calibration = Int(frame.cfa[phase])
+            let response = Double(frame.scale.x) * Double(frame.gain[calibration])
+            let readSigma = Double(frame.readSigma[calibration])
+            alpha[phase] = Float(Double(frame.kappa[calibration]) / response)
+            beta[phase] = Float((readSigma * readSigma + quantization) / (response * response))
+        }
+        return gc_f5_curve_noise(alpha: (alpha.x, alpha.y, alpha.z, alpha.w), beta: (beta.x, beta.y, beta.z, beta.w))
+    }
+
     private func borrowed(_ pointer: UnsafeMutableRawPointer?) -> F5MetalBuffer {
         let buffer = Unmanaged<AnyObject>.fromOpaque(pointer!).takeUnretainedValue() as! MTLBuffer
         return F5MetalBuffer(buffer, owner: device, accountedBytes: 0, retaining: self)

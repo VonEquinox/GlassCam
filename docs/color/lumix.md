@@ -86,7 +86,7 @@ LUMIX 不在 `experimentalLiveColor` 的 65³ 立方体准入表内，取景显�
 15. 资源准备恢复已展开文件和清单的损坏，并在已有缓存时继续拒绝归档校验失败。— `test_lumix_materialization.test_cached_resource_damage_is_restored_from_verified_archive`、`test_cached_manifest_damage_is_restored_from_verified_archive`、`test_existing_resources_do_not_hide_archive_checksum_failure`
 16. Swift 当前生产入口使用原厂低 ISO 和整数控制，非有限源值在写入前被拒绝。— `ImagingCoreTests/CurrentColorTests.currentLUMIX_usesNativeLowISOAndIntegerControls`、`test_lumix_native_color.test_invalid_source_leaves_native_output_unchanged`
 
-测试入口为 [Swift 管线测试](../../Packages/GlassCamKit/Tests/ImagingCoreTests/LUMIXPipelineTests.swift)、[原始 LUT 数值测试](../../tests/numeric/test_lumix_reference.py)、[原程序分派测试](../../tests/numeric/test_lumix_native_dispatch.py)和 [iPhone 适配器测试](../../tests/numeric/test_lumix_iphone.py)；固定样本的来源见 [LUMIX 数值夹具](../../tests/fixtures/lumix/README.md)。
+当前颜色入口由 [Swift 分派测试](../../Packages/GlassCamKit/Tests/ImagingCoreTests/CurrentColorTests.swift)、[原厂颜色与输入桥测试](../../tests/numeric/test_lumix_native_color.py)及 [Metal 色差测试](../../Packages/GlassCamKit/Tests/ImagingCoreTests/MetalColorTests.swift)约束。完整成片另见 [Swift 管线测试](../../Packages/GlassCamKit/Tests/ImagingCoreTests/LUMIXPipelineTests.swift)，保留参考见 [LUT 数值测试](../../tests/numeric/test_lumix_reference.py)、[原程序分派测试](../../tests/numeric/test_lumix_native_dispatch.py)和 [revision 4 适配器测试](../../tests/numeric/test_lumix_iphone.py)；固定样本来源见 [LUMIX 数值夹具](../../tests/fixtures/lumix/README.md)。
 
 ## 数据与版本
 

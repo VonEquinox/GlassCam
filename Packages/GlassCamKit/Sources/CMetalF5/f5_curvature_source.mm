@@ -19,12 +19,13 @@ void fail(gc_f5_curve_error *error, int status, const char *message) {
     if (error) { error->status = status; error->system_error = 0; std::snprintf(error->message, sizeof(error->message), "%s", message); }
 }
 int mirror(int p, int n) { const int period = 2 * n - 2; p %= period; if (p < 0) p += period; return std::min(p, period - p); }
+struct FrameNoise { simd_float4 alpha, beta; };
 struct SourceParameters {
     simd_uint4 shape, grid, cfa;
-    simd_float4 alpha, beta;
     simd_int4 rows;
+    FrameNoise noise[7];
 };
-static_assert(sizeof(SourceParameters) == 96);
+static_assert(sizeof(FrameNoise) == sizeof(gc_f5_curve_noise) && sizeof(SourceParameters) == 288);
 constexpr const char *names[] = {"f5_curve_temporal_rows", "f5_curve_guide_rows", "f5_curve_gradient_horizontal",
     "f5_curve_gradient_rows", "f5_curve_patch_statistics", "f5_curve_gather_planes"};
 }
@@ -33,11 +34,13 @@ struct gc_f5_curve_source {
     gc_f5_curve_source_config config;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLBuffer> raw, flow, reliability, mosaic, guide, horizontal, gradient, origins, offsets, failure;
+    id<MTLBuffer> raw, kinds, flow, reliability, mosaic, temporalNoise, guide, horizontal, gradient, origins, offsets, failure;
     std::array<id<MTLComputePipelineState>, 6> pipelines;
     uint64_t allocated = 0;
     int cachedTop = std::numeric_limits<int>::min();
     int mosaicTop = 0, mosaicCount = 0;
+    uint32_t redPhase = 0;
+    FrameNoise noise[7] = {};
 
     id<MTLBuffer> allocate(size_t bytes, bool shared, NSString *label) {
         require(bytes && bytes <= device.maxBufferLength && bytes <= config.maximum_bytes - allocated,
@@ -47,25 +50,34 @@ struct gc_f5_curve_source {
         value.label = label; allocated += value.length; return value;
     }
 
-    gc_f5_curve_source(const gc_f5_curve_source_config &c, void *d, void *l, void *r, void *f, void *w) : config(c) {
+    gc_f5_curve_source(const gc_f5_curve_source_config &c, const gc_f5_curve_noise *n, void *d, void *l,
+                       void *r, void *k, void *f, void *w) : config(c) {
         require(c.width >= 4 && c.height >= 4 && c.width <= 16384 && c.height <= 16384 &&
                 !(c.width % 2) && !(c.height % 2) && c.frames >= 1 && c.frames <= 7 &&
                 c.tile_size >= 2 && c.tile_size <= 256 && c.flow_width == (c.width + c.tile_size - 1) / c.tile_size &&
                 c.flow_height == (c.height + c.tile_size - 1) / c.tile_size, 1, "Invalid curvature Bayer source dimensions.");
         unsigned counts[3] = {};
         for (unsigned p = 0; p < 4; ++p) {
-            require(c.cfa[p] < 3 && std::isfinite(c.alpha[p]) && c.alpha[p] >= 0 && std::isfinite(c.beta[p]) && c.beta[p] > 0,
-                    1, "Invalid curvature Bayer noise model.");
+            require(c.cfa[p] < 3, 1, "Invalid curvature Bayer phase.");
             ++counts[c.cfa[p]];
+            if (c.cfa[p] == 0) redPhase = p;
         }
         require(counts[0] == 1 && counts[1] == 2 && counts[2] == 1 && c.cfa[0] != c.cfa[1] && c.cfa[0] != c.cfa[2] &&
                 c.cfa[1] != c.cfa[3] && c.cfa[2] != c.cfa[3], 1, "Curvature source requires a Bayer CFA.");
+        require(n != nullptr, 1, "Missing curvature Bayer noise models.");
+        for (unsigned frame = 0; frame < c.frames; ++frame) for (unsigned phase = 0; phase < 4; ++phase)
+            require(std::isfinite(n[frame].alpha[phase]) && n[frame].alpha[phase] >= 0 &&
+                    std::isfinite(n[frame].beta[phase]) && n[frame].beta[phase] > 0, 1, "Invalid curvature Bayer noise model.");
+        std::memcpy(noise, n, c.frames * sizeof(*n));
         device = (__bridge id<MTLDevice>)d;
         id<MTLLibrary> library = (__bridge id<MTLLibrary>)l;
-        raw = (__bridge id<MTLBuffer>)r; flow = (__bridge id<MTLBuffer>)f; reliability = (__bridge id<MTLBuffer>)w;
-        require(device && library && raw && flow && reliability && raw.device == device && flow.device == device && reliability.device == device,
+        raw = (__bridge id<MTLBuffer>)r; kinds = (__bridge id<MTLBuffer>)k;
+        flow = (__bridge id<MTLBuffer>)f; reliability = (__bridge id<MTLBuffer>)w;
+        require(device && library && raw && kinds && flow && reliability && raw.device == device && kinds.device == device &&
+                flow.device == device && reliability.device == device,
                 1, "Curvature source buffers belong to a different Metal device.");
         require(raw.length >= size_t(c.frames) * c.width * c.height * 4 &&
+                kinds.length >= size_t(c.frames) * c.width * c.height &&
                 flow.length >= size_t(c.frames) * c.flow_width * c.flow_height * 8 &&
                 reliability.length >= size_t(c.frames) * (c.width / 2) * (c.height / 2) * 4,
                 1, "Curvature source buffers are incomplete.");
@@ -78,6 +90,7 @@ struct gc_f5_curve_source {
             require(pipelines[i] != nil && pipelines[i].maxTotalThreadsPerThreadgroup >= 128, 2, "Cannot create curvature guide pipeline.");
         }
         mosaic = allocate(size_t(c.width) * 48 * 4, false, @"F5 temporal mosaic rows");
+        temporalNoise = allocate(size_t(c.width) * 48 * 16, false, @"F5 temporal noise response rows");
         guide = allocate(size_t(c.width) * 40 * 16, false, @"F5 temporal MHC guide rows");
         horizontal = allocate(size_t(c.width) * 40 * 8, false, @"F5 Gaussian gradient rows");
         gradient = allocate(size_t(c.width) * 32 * 4, false, @"F5 guide gradient energy");
@@ -122,17 +135,17 @@ struct gc_f5_curve_source {
             require(mosaicCount <= 48, 1, "Curvature guide row range is too large.");
         }
         SourceParameters p{{config.width, config.height, config.frames, config.tile_size},
-            {config.flow_width, config.flow_height, count, 0}, {}, {}, {}, {mosaicTop, mosaicCount, top, int(count)}};
-        std::memcpy(&p.cfa, config.cfa, 16); std::memcpy(&p.alpha, config.alpha, 16); std::memcpy(&p.beta, config.beta, 16);
+            {config.flow_width, config.flow_height, count, redPhase}, {}, {mosaicTop, mosaicCount, top, int(count)}, {}};
+        std::memcpy(&p.cfa, config.cfa, 16); std::memcpy(p.noise, noise, sizeof(noise));
         auto command = [queue commandBuffer]; require(command != nil, 2, "Cannot allocate curvature Bayer command.");
         if (top != cachedTop) {
-            encode(command, 0, (size_t(config.width) * mosaicCount + 127) / 128, 128, {raw, flow, reliability, mosaic, failure}, p);
+            encode(command, 0, (size_t(config.width) * mosaicCount + 127) / 128, 128, {raw, kinds, flow, reliability, mosaic, temporalNoise, failure}, p);
             encode(command, 1, (size_t(config.width) * 40 + 127) / 128, 128, {mosaic, guide}, p);
             encode(command, 2, (size_t(config.width) * 40 + 127) / 128, 128, {guide, horizontal}, p);
             encode(command, 3, (size_t(config.width) * 32 + 127) / 128, 128, {horizontal, gradient}, p);
         }
-        encode(command, 4, count, 128, {guide, gradient, flow, reliability, origins, means, statistics, models, channels, offsets, failure}, p);
-        encode(command, 5, (rows * 256 + 127) / 128, 128, {raw, origins, offsets, samples, failure}, p);
+        encode(command, 4, count, 128, {guide, gradient, temporalNoise, flow, reliability, origins, means, statistics, models, channels, offsets, failure}, p);
+        encode(command, 5, rows, 128, {raw, kinds, mosaic, origins, offsets, models, samples, failure}, p);
         [command commit]; [command waitUntilCompleted];
         require(command.status == MTLCommandBufferStatusCompleted, 3, "Curvature Bayer preparation GPU command failed.");
         require(*static_cast<uint32_t *>(failure.contents) == 0, 1, "Invalid or unsupported curvature Bayer observations.");
@@ -140,9 +153,10 @@ struct gc_f5_curve_source {
     }
 };
 
-extern "C" gc_f5_curve_source *gc_f5_curve_source_create(const gc_f5_curve_source_config *c, void *d, void *l, void *r, void *f, void *w, gc_f5_curve_error *error) {
+extern "C" gc_f5_curve_source *gc_f5_curve_source_create(const gc_f5_curve_source_config *c, const gc_f5_curve_noise *n,
+    void *d, void *l, void *r, void *k, void *f, void *w, gc_f5_curve_error *error) {
     if (error) *error = {};
-    try { @autoreleasepool { require(c != nullptr, 1, "Missing curvature Bayer source configuration."); return new gc_f5_curve_source(*c, d, l, r, f, w); } }
+    try { @autoreleasepool { require(c != nullptr, 1, "Missing curvature Bayer source configuration."); return new gc_f5_curve_source(*c, n, d, l, r, k, f, w); } }
     catch (const SourceFailure &e) { fail(error, e.status, e.message); }
     catch (const std::bad_alloc &) { fail(error, 2, "Cannot allocate curvature Bayer source."); }
     catch (const std::exception &e) { fail(error, 1, e.what()); }
@@ -171,21 +185,22 @@ struct gc_f5_curve_raw {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLComputePipelineState> pipeline, repairPipeline;
-    id<MTLBuffer> values, kinds, failure, repairScratch;
+    id<MTLBuffer> values, kinds, failure, repairScratch, repairKinds;
     uint64_t allocated = 0;
     gc_f5_curve_raw(const gc_f5_curve_raw_config &c, void *d, void *l) : config(c) {
         require(c.width >= 4 && c.height >= 4 && c.width <= 16384 && c.height <= 16384 && c.frames >= 1 && c.frames <= 7,
                 1, "Invalid curvature RAW dimensions.");
         device = (__bridge id<MTLDevice>)d; id<MTLLibrary> library = (__bridge id<MTLLibrary>)l;
         require(device && library, 2, "Curvature RAW Metal device or library is missing.");
-        const size_t pixels = size_t(c.width) * c.height * c.frames;
-        require(pixels * 4 <= device.maxBufferLength && pixels * 5 + size_t(c.width) * c.height * 4 + 16 <= c.maximum_bytes, 2, "Curvature RAW exceeds the working-set budget.");
+        const size_t framePixels = size_t(c.width) * c.height, pixels = framePixels * c.frames;
+        require(pixels * 4 <= device.maxBufferLength && (pixels + framePixels) * 5 + 16 <= c.maximum_bytes, 2, "Curvature RAW exceeds the working-set budget.");
         values = [device newBufferWithLength:pixels * 4 options:MTLResourceStorageModeShared];
         kinds = [device newBufferWithLength:pixels options:MTLResourceStorageModeShared];
         failure = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
-        repairScratch = [device newBufferWithLength:size_t(c.width) * c.height * 4 options:MTLResourceStorageModePrivate];
-        require(values && kinds && failure && repairScratch, 2, "Cannot allocate curvature RAW observations.");
-        allocated = values.length + kinds.length + failure.length + repairScratch.length;
+        repairScratch = [device newBufferWithLength:framePixels * 4 options:MTLResourceStorageModePrivate];
+        repairKinds = [device newBufferWithLength:framePixels options:MTLResourceStorageModePrivate];
+        require(values && kinds && failure && repairScratch && repairKinds, 2, "Cannot allocate curvature RAW observations.");
+        allocated = values.length + kinds.length + failure.length + repairScratch.length + repairKinds.length;
         values.label = @"F5 normalized Bayer values"; kinds.label = @"F5 preserved RAW event kinds";
         queue = [device newCommandQueue]; require(queue != nil, 2, "Cannot create curvature RAW queue.");
         auto function = [library newFunctionWithName:@"f5_curve_decode_raw"];
@@ -247,22 +262,26 @@ struct gc_f5_curve_raw {
         require(repairScratch != nil, 1, "Bayer bad-pixel repair has already completed.");
         *static_cast<uint32_t *>(failure.contents) = 0;
         auto command = [queue commandBuffer]; require(command != nil, 2, "Cannot allocate Bayer repair command.");
+        const size_t framePixels = size_t(config.width) * config.height;
         for (unsigned frame = 0; frame < config.frames; ++frame) {
             auto encoder = [command computeCommandEncoder]; require(encoder != nil, 2, "Cannot encode Bayer repair.");
             const simd_uint4 shape{config.width, config.height, frame, config.frames};
             [encoder setComputePipelineState:repairPipeline]; [encoder setBuffer:values offset:0 atIndex:0];
             [encoder setBuffer:kinds offset:0 atIndex:1]; [encoder setBuffer:repairScratch offset:0 atIndex:2];
-            [encoder setBuffer:failure offset:0 atIndex:3]; [encoder setBytes:&shape length:sizeof(shape) atIndex:4];
-            [encoder dispatchThreadgroups:MTLSizeMake((size_t(config.width) * config.height + 255) / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+            [encoder setBuffer:repairKinds offset:0 atIndex:3]; [encoder setBuffer:failure offset:0 atIndex:4];
+            [encoder setBytes:&shape length:sizeof(shape) atIndex:5];
+            [encoder dispatchThreadgroups:MTLSizeMake((framePixels + 255) / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
             [encoder endEncoding];
             auto blit = [command blitCommandEncoder]; require(blit != nil, 2, "Cannot retain repaired Bayer values.");
-            [blit copyFromBuffer:repairScratch sourceOffset:0 toBuffer:values destinationOffset:size_t(frame)*config.width*config.height*4 size:repairScratch.length];
+            [blit copyFromBuffer:repairScratch sourceOffset:0 toBuffer:values destinationOffset:frame * framePixels * 4 size:repairScratch.length];
+            [blit copyFromBuffer:repairKinds sourceOffset:0 toBuffer:kinds destinationOffset:frame * framePixels size:repairKinds.length];
             [blit endEncoding];
         }
         [command commit]; [command waitUntilCompleted];
         require(command.status == MTLCommandBufferStatusCompleted, 3, "Bayer bad-pixel repair GPU command failed.");
         require(*static_cast<uint32_t *>(failure.contents) == 0, 1, "A damaged sensor area has no valid same-color neighbors.");
-        allocated -= repairScratch.length; repairScratch = nil;
+        allocated -= repairScratch.length + repairKinds.length;
+        repairScratch = nil; repairKinds = nil;
     }
 };
 extern "C" gc_f5_curve_raw *gc_f5_curve_raw_create(const gc_f5_curve_raw_config *c, void *d, void *l, gc_f5_curve_error *error) {

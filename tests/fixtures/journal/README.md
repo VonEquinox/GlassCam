@@ -1,5 +1,7 @@
 # 拍摄记录兼容样本
 
+这些版本是冻结的序列化样本身份，用于编解码、载荷校验、恢复和归档。五帧样本使用持久化的 `CaptureQuality.f5`；当前拍摄选择枚举只公开 Speed／Balanced，其一帧／七帧契约由另一组测试约束。当前曲率重建的一帧／七帧输入及噪声、删失契约见 [F5](../../../docs/f5.md)；固定样本不随重建算法版本变化而重新生成。
+
 Speed 与 F5 文件使用真实 Swift 序列化器生成；基础传感器数据来自重构前提交 `582a723`，输入来自合成测试数据，不包含用户照片。生成器调用 `CaptureJournal.retain`、`retainBurst`、`storeEncoded`、`F5BurstTransaction` 和现有 `F5Fixtures`；固定 UUID、参考日期 `800000000` 秒和文件名后，使用同一产品 Codable 模型编码。
 
 | 样本 | 内容 | 编解码约定 |
@@ -11,7 +13,7 @@ Speed 与 F5 文件使用真实 Swift 序列化器生成；基础传感器数据
 
 固定 24MP 输出策略采用当前序列化器更新 `snapshot.output`，并同步保存该快照的 intent。源 DNG、整数 Bayer、传感器模型和数值 golden 均不改变。旧 Speed 记录解码后固定到 24MP 并补齐 `archiveF5RAW`，与 `speed-normalized.json` 比较；其余当前记录要求原字节往返一致。
 
-版本保持为 `schemaVersion` 1/2、`f5-burst-v1`、`f5-effective-v2.0.1`、`f5-effective-v2` 与 `f5-dng-linear-d50-v1`；配方中的版本字段由提交 `582a723` 的 `.standard` 生成。单张 RAW 与编码 HEIF 夹具的内容是可验证哈希的短文本；五帧目录中的 DNG 是可由实际 F5 解码器读取的合成 TIFF/DNG。
+现存冻结样本记录 `schemaVersion` 1/2、`f5-burst-v1`、`f5-effective-v2.0.1`、`f5-effective-v2` 与 `f5-dng-linear-d50-v1`；配方中的原版本字段来自提交 `582a723` 的 `.standard`。当前生成器使用现有 `.standard`、`F5Version` 和 `F5Fixtures`，生成的是当前候选，不保证复刻这些历史版本字段。单张 RAW 与编码 HEIF 夹具的内容是可验证哈希的短文本；五帧目录中的 DNG 是可由实际 F5 解码器读取的合成 TIFF/DNG。
 
 运行兼容测试：
 

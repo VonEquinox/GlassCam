@@ -65,7 +65,7 @@ struct F5CurvatureRegistrationTests {
             } }
         }
         return try F5CurvatureRegistration(device: device, width: width, height: height, frames: shifts.count,
-            cfa: pattern.map(UInt32.init), alpha: [Float](repeating: 1e-4, count: 4), beta: [Float](repeating: 3e-7, count: 4),
+            cfa: pattern.map(UInt32.init), noise: .init(repeating: F5Fixtures.noiseModel(alpha: 1e-4, beta: 3e-7), count: shifts.count),
             raw: device.upload(values, label: "Analytic translated Bayer texture"),
             kinds: device.upload([UInt8](repeating: 0, count: values.count), label: "Normal RAW sample kinds"))
     }
@@ -98,6 +98,29 @@ struct F5CurvatureRegistrationTests {
 
         #expect(object.reduce(0,+) / Float(object.count) < 0.05)
         #expect(staticRegion.reduce(0,+) / Float(staticRegion.count) > 0.8)
+    }
+
+    @Test func noisyCompanion_usesItsOwnPhotometricNoiseFloor() throws {
+        let device = try device(), width = 128, height = 128
+        let reference: Float = 0.35, comparison: Float = 0.4
+        let referenceVariance: Float = 4e-4, shortExposure: Float = 1 / 16
+        let quiet = F5Fixtures.noiseModel(beta: referenceVariance)
+        let short = F5Fixtures.noiseModel(beta: referenceVariance / (shortExposure * shortExposure))
+        let referenceValues = [Float](repeating: reference, count: width * height)
+        let comparisonValues = [Float](repeating: comparison, count: width * height)
+        let values = referenceValues + comparisonValues + comparisonValues
+        let raw = try device.upload(values, label: "Same photometric residual in both companion frames")
+        let kinds = try device.upload([UInt8](repeating: 0, count: values.count), label: "Uncensored sensor samples")
+
+        let result = try F5CurvatureRegistration(device: device, width: width, height: height, frames: 3,
+            cfa: [0, 1, 1, 2], noise: [quiet, quiet, short], raw: raw, kinds: kinds)
+
+        let reliability = result.reliability
+        defer { withExtendedLifetime(reliability) {} }
+        let observed = reliability.metal.contents().assumingMemoryBound(to: Float.self)
+        let half = width / 2, frameStride = width * height / 4, center = (height / 4) * half + half / 2
+        #expect(observed[frameStride + center] < 0.1)
+        #expect(observed[2 * frameStride + center] > 0.8)
     }
 
     @Test func singleFrame_registrationIsIdentityAndReleasesWorkspace() throws {

@@ -15,12 +15,12 @@ Speed／Balanced 的整数 Bayer 输入由 [F5](f5.md) 在 C++／Metal 中完成
 
 ### 白平衡、曝光与 HDR 工作域
 
-`ProcessingRecipe.resolvingWhiteBalance` 只绑定一次照片白点（含 temperature、tint 和完整 xy），绑定后随配方持久化，供重试与导出复用；LUMIX 的 `sourceISO` 同样只在首次绑定时从元数据写入。HNCS 用 xy 建立虚拟捕获基线，模型色温用于工厂矩阵与 LUT 选择；无法取得有效 RAW 白点时分别标记 `renderedD65` 或 `fallbackD65`。
+`ProcessingRecipe.resolvingWhiteBalance` 只绑定一次照片白点（含 temperature、tint 和完整 xy），绑定后随配方持久化，供重试与导出复用；LUMIX 的 `sourceISO` 同样只在首次绑定时从元数据写入。HNCS 用 xy 建立虚拟捕获基线，模型色温用于工厂矩阵与 LUT 选择。F5 矩阵白点标记为 `f5Matrix`，有效的 Apple RAW 解码白点为 `appleRAW`，普通图片使用 `renderedD65`；Apple 解码器给出无效白点时使用 `fallbackD65`。
 
 管线 revision 2 先将用户效果曝光 `exposureEV` 作为 `2^EV` 标量施加在线性 RGB 上，后端收到的曝光为 0：
 
 - **HNCS（revision 13）**：在扩展工作域保留高光幅度，空间阶段后采用原厂 Float32 工作配置与复合矩阵返回扩展线性 sRGB。
-- **FFCS、LUMIX 与旧 HNCS**：逐像素提取 `max(1, R, G, B)`，将归一化颜色交给对应引擎，返回后再恢复高光幅度。恢复先于输出缩放。
+- **FFCS、LUMIX 与 HNCS revision 11**：逐像素提取 `max(1, R, G, B)`，将归一化颜色交给对应引擎，返回后再恢复高光幅度。恢复先于输出缩放。
 
 CPU C ABI 内核保持各引擎的数值类型、运算次序及 `-fno-fast-math -ffp-contract=off`；并行处理共享不可变上下文。RGB／RGBA 打包、效果曝光、高光分离／恢复、实时立方体节点、像素范围校验与峰值扫描由 `float_raster.cpp` 承担，ARM64 使用 NEON 加速连续遍历，保留标量尾部及负零位型；Swift 负责缓冲所有权与错误传播。
 
@@ -30,26 +30,28 @@ CPU C ABI 内核保持各引擎的数值类型、运算次序及 `-fno-fast-math
 
 | 路径 | 分条、空间范围与 GPU／CPU 分工 |
 |---|---|
-| FFCS | `CIImageProcessorKernel` 直接读取 Core Image 的 Float32 Metal 纹理执行颜色、颗粒与水平／垂直两趟一维 Gaussian 锐化；请求完整 ` halo ` 以保证跨块连续，颗粒使用整图坐标。 |
+| FFCS | `CIImageProcessorKernel` 直接读取 Core Image 的 Float32 Metal 纹理执行颜色、颗粒与水平／垂直两趟一维 Gaussian 锐化；请求完整 halo 以保证跨块连续，颗粒使用整图坐标。 |
 | HNCS | C++ 打包、施加曝光并执行精确颜色核，写出完整的 Float32 RGB 工作文件并统计整图最大尺度；原生整数锐化以两个带邻域的 Metal 缓冲（单 RGB 缓冲上限 32 MiB 另加 UInt16 亮度平面）运行，颗粒随机流、全图统计与后置颜色结束阶段沿用 C++，复用读写缓冲直接生成 RGBAf 文件。 |
 | LUMIX | Metal 使用原生 `4 × 4095` 工作白值、低 ISO 预曲线与原始 129³ LUT，在纹理上分条完成整数颜色阶段及高光恢复后写出。 |
 
-外部 RAW 解码源与 CPU 参考路径固定每次请求 64 个输出行；F5 线性源及其他 GPU 输入按缓冲容量分块。位图和文件使用自上而下行序，Core Image 矩形使用左下原点。成片颜色与锐化在 App 使用预编译 Metal 库，SwiftPM 测试编译同一份源码并采用 safe／precise 数学选项；其 CPU 回退保留参考路径，失败或取消丢弃临时结果。F5 重建要求 Metal。
+外部 RAW 解码源与 CPU 参考路径固定每次请求 64 个输出行；F5 线性源及其他 GPU 输入按缓冲容量分块。位图和文件使用自上而下行序，Core Image 矩形使用左下原点。成片颜色与锐化在 App 使用预编译 Metal 库，SwiftPM 测试编译同一份源码并采用 safe／precise 数学选项。颜色入口在未启用 GPU、Metal 上下文不可用或配方不适用时选择 CPU 参考路径；已进入 Metal 处理后的错误向上传递，失败或取消丢弃临时结果。F5 重建要求 Metal。
 
 成片 RGBAf 按每像素 16 字节写入 `ExportRasterFile`。F5 线性输入与成片编码均通过 C++ 文件供给器（`pread` 并发读取 256×256 像素块）供给 Core Image，不分配整幅位图表面。开始前预检尺寸乘法与磁盘可用空间（含成片、空间工作图、编码余量及 64 MiB 预留）；临时文件随所有者释放清理。
 
 ### GPU 精度预算
 
-GPU Float32 颜色结果与 CPU 参考结果经相同 Core Image 转换至 BT.2020/PQ，按 ITU-R BT.2124 的 ΔEITP 验收，同时要求不新增黑白截断、不产生灰阶渐变反转；HNCS 整数锐化要求与 CPU 位级一致：
+成片颜色的 GPU Float32 结果与同配方 CPU 参考经相同 Core Image 转换至 BT.2020/PQ，按 ITU-R BT.2124 的 ΔEITP 验收。编码前统计直接比较浮点结果；编码后统计将两条路径都以相同设置编码为质量 1.0 的 HEIF，再展开 HDR 解码。F5 的 RAW 重建另按 [F5 数值契约](f5.md#不变量)验收。
 
-| 指标 | 上限 |
-|---|---:|
-| 平均 ΔEITP | 0.1 |
-| P95 ΔEITP | 0.25 |
-| P99 ΔEITP | 0.5 |
-| 编码前最大 ΔEITP | 小于 1.0 |
-| HEIF 解码后最大 ΔEITP | 小于 3.0 |
-| HDR 峰值相对误差 | 0.001 |
+| 比较阶段 | 指标 | 上限 |
+|---|---|---:|
+| 编码前 | 平均 ΔEITP | 0.1 |
+| 编码前 | P95 ΔEITP | 0.25 |
+| 编码前 | P99 ΔEITP | 0.5 |
+| 编码前 | 最大 ΔEITP | 小于 1.0 |
+| 编码前 | 最大通道峰值误差 `abs(P_GPU − P_CPU) / max(P_CPU, 1 nit)` | 0.001 |
+| 两份 HEIF 的 HDR 解码结果 | 最大 ΔEITP | 小于 3.0 |
+
+编码前还要求 GPU 相对 CPU 不新增黑白截断。在 CPU 灰阶亮度不下降的位置，GPU 相邻亮度下降的舍入容差为 `8 × Float.ulpOfOne × max(1, abs(Y前), abs(Y后))`；超出此范围才计为新增反转。HNCS 整数锐化与 CPU 位级一致。颜色、截断和灰阶约束由 [MetalColorTests](../Packages/GlassCamKit/Tests/ImagingCoreTests/MetalColorTests.swift)执行，HEIF 比较由 [HDRColorMetric](../Packages/GlassCamKit/Tests/ImagingCoreTests/HDRColorMetric.swift)及成片测试执行。
 
 ### 尺寸缩放、HDR 编码与分享
 

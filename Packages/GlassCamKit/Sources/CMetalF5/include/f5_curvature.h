@@ -57,19 +57,22 @@ void *gc_f5_curvature_output(gc_f5_curvature *);
 int32_t gc_f5_curvature_raster(gc_f5_curvature *, int descriptor, const gc_f5_curve_callbacks *, gc_f5_curve_error *);
 
 typedef struct gc_f5_curve_source gc_f5_curve_source;
+// Normalized variance at a scene mean x is alpha * max(x, 0) + beta.
+// Coefficients include the frame's exposure response and ADC variance.
+typedef struct { float alpha[4], beta[4]; } gc_f5_curve_noise;
 typedef struct {
     uint32_t width, height, frames, tile_size, flow_width, flow_height;
     uint32_t cfa[4]; // Camera RGB channels in physical Bayer order.
-    float alpha[4], beta[4]; // Variance = alpha * max(camera mean, 0) + beta.
     uint64_t maximum_bytes;
 } gc_f5_curve_source_config;
 
-// Borrowed buffers contain frame-major normalized Bayer float32, reference-to-
-// source float2 tile translations and half-density float32 reliability [0,1].
+// Borrowed buffers contain frame-major normalized Bayer float32, kind bytes,
+// reference-to-source float2 translations and half-density reliability [0,1].
 // Frame zero is the reference. The source retains these buffers. Only bounded
 // guide rows and patch metadata are allocated; no full RGB guide is retained.
-gc_f5_curve_source *gc_f5_curve_source_create(const gc_f5_curve_source_config *, void *device, void *library,
-                                             void *raw, void *flow, void *reliability, gc_f5_curve_error *);
+// Both constructors consume one noise model per frame, in physical CFA order.
+gc_f5_curve_source *gc_f5_curve_source_create(const gc_f5_curve_source_config *, const gc_f5_curve_noise *,
+    void *device, void *library, void *raw, void *kinds, void *flow, void *reliability, gc_f5_curve_error *);
 void gc_f5_curve_source_destroy(gc_f5_curve_source *);
 uint64_t gc_f5_curve_source_allocated_bytes(const gc_f5_curve_source *);
 int32_t gc_f5_curve_source_prepare(gc_f5_curve_source *, const gc_f5_curve_origin *, uint32_t,
@@ -82,7 +85,8 @@ void gc_f5_curve_raw_destroy(gc_f5_curve_raw *);
 uint64_t gc_f5_curve_raw_allocated_bytes(const gc_f5_curve_raw *);
 // Uniforms use the validated 256-byte F5Frame layout shared with the event
 // decoder. Integer codes remain untouched. Kind bytes preserve interval (0),
-// upper/lower censoring (1/2) and invalid observations (3 or more).
+// upper/lower censoring (1/2) and repaired defects (3). Repairs solely from
+// censored neighbors use kind 7 and remain censored during reconstruction.
 int32_t gc_f5_curve_raw_decode(gc_f5_curve_raw *, uint32_t frame, void *raw, void *table,
                               const void *uniforms, uint32_t uniform_bytes, gc_f5_curve_error *);
 void *gc_f5_curve_raw_values(gc_f5_curve_raw *);
@@ -92,11 +96,10 @@ int32_t gc_f5_curve_raw_repair(gc_f5_curve_raw *, gc_f5_curve_error *);
 typedef struct gc_f5_curve_registration gc_f5_curve_registration;
 typedef struct {
     uint32_t width, height, frames, cfa[4];
-    float alpha[4], beta[4];
     uint64_t maximum_bytes;
 } gc_f5_curve_registration_config;
-gc_f5_curve_registration *gc_f5_curve_registration_create(const gc_f5_curve_registration_config *, void *device,
-    void *library, void *raw, void *kinds, gc_f5_curve_error *);
+gc_f5_curve_registration *gc_f5_curve_registration_create(const gc_f5_curve_registration_config *, const gc_f5_curve_noise *,
+    void *device, void *library, void *raw, void *kinds, gc_f5_curve_error *);
 void gc_f5_curve_registration_destroy(gc_f5_curve_registration *);
 uint64_t gc_f5_curve_registration_allocated_bytes(const gc_f5_curve_registration *);
 int32_t gc_f5_curve_registration_run(gc_f5_curve_registration *, const gc_f5_curve_callbacks *, gc_f5_curve_error *);

@@ -60,6 +60,16 @@ struct F5SettingsCard: View {
             Text("Keeps eleven equal-exposure Bayer originals and metadata in Files → GlassCam → F5Samples for offline fusion.")
                 .font(.caption).foregroundStyle(.secondary)
 
+            Button("Capture & fuse 7 RAW (N7V5)") {
+                let recipe = settings.recipe
+                rawTests.recordN7V5 { id, onStatus in
+                    try await camera.recordN7V5(id: id, recipe: recipe, onStatus: onStatus)
+                }
+            }.disabled(!canRecord || !camera.canReserveCapture || rawTests.isRecording)
+                .accessibilityIdentifier("settings.raw.recordN7V5")
+            Text("Captures 7 equal-exposure Bayer RAW frames, runs N7V5 2× fusion, and keeps all 7 RAWs plus the final result in Files → GlassCam → RAWCaptures.")
+                .font(.caption).foregroundStyle(.secondary)
+
             Button("Record scene · Balanced") {
                 let recipe = settings.recipe, archive = settings.archiveF5RAW
                 rawTests.recordScene { id in

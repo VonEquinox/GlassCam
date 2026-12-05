@@ -3,6 +3,11 @@ import Foundation
 /// DNG characterization for the current sensor delivery. A metadata-derived
 /// model does not claim the independent qualification of an imported profile.
 enum F5BayerModel {
+    static func quantizationVariance(whiteScale: Double, codeDivisor: UInt32) -> Double {
+        let step = 1 / (whiteScale * Double(codeDivisor))
+        return step * step / 12
+    }
+
     static func highlightGreenWhite(_ metadata: F5DNGMetadata, relativeExposure: Double) -> Float {
         guard let black = metadata.blackLevel.first, metadata.blackLevel.allSatisfy({ $0 == black }),
               metadata.blackDeltaH.isEmpty, metadata.blackDeltaV.isEmpty, metadata.linearization.isEmpty,

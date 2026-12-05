@@ -324,9 +324,54 @@ kernel void f5_curve_inverse_patch_32(device const float2 *spectrum [[buffer(0)]
     device atomic_uint *failure [[buffer(2)]],constant F5CurveParameters &p [[buffer(3)]],uint plane [[threadgroup_position_in_grid]],uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float2 values[1024];f5curve_inverse_patch<32>(spectrum,output,failure,plane,tid,values);
 }
-kernel void f5_curve_inverse_patch_64(device const float2 *spectrum [[buffer(0)]],device float *output [[buffer(1)]],
-    device atomic_uint *failure [[buffer(2)]],constant F5CurveParameters &p [[buffer(3)]],uint plane [[threadgroup_position_in_grid]],uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float2 values[4096];f5curve_inverse_patch<64>(spectrum,output,failure,plane,tid,values);
+constant constexpr uint f5curve_inverse64_rows = 33;
+constant constexpr uint f5curve_inverse64_lines = 8;
+
+void f5curve_inverse64_butterflies(threadgroup float2 *values, uint tid) {
+    uint line = tid / 32, pair = tid % 32;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint width = 2; width <= 64; width *= 2) {
+        uint span = width / 2, index = line * 64 + pair / span * width + pair % span;
+        float2 even = values[index], odd = f5curve_mul(values[index + span], f5curve_twiddle((pair % span) * 64 / width, true));
+        values[index] = even + odd; values[index + span] = even - odd;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+kernel void f5_curve_inverse_rows_64(device const float2 *spectrum [[buffer(0)]], device float2 *horizontal [[buffer(1)]],
+    uint group [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    constexpr uint groupsPerPlane = (f5curve_inverse64_rows + f5curve_inverse64_lines - 1) / f5curve_inverse64_lines;
+    uint plane = group / groupsPerPlane, line = tid / 32, x = tid % 32;
+    uint row = (group % groupsPerPlane) * f5curve_inverse64_lines + line;
+    int ky = int(row) - 16;
+    threadgroup float2 values[f5curve_inverse64_lines * 64];
+    values[line * 64 + f5curve_reverse(x, 6)] = f5curve_extended(spectrum, plane, int(x), ky, 2);
+    values[line * 64 + f5curve_reverse(x + 32, 6)] = f5curve_extended(spectrum, plane, int(x) - 32, ky, 2);
+    f5curve_inverse64_butterflies(values, tid);
+    if (row < f5curve_inverse64_rows) {
+        uint base = (plane * f5curve_inverse64_rows + row) * 64 + x;
+        horizontal[base] = values[line * 64 + x];
+        horizontal[base + 32] = values[line * 64 + x + 32];
+    }
+}
+kernel void f5_curve_inverse_patch_64(device const float2 *horizontal [[buffer(0)]],device float *output [[buffer(1)]],
+    device atomic_uint *failure [[buffer(2)]],uint group [[threadgroup_position_in_grid]],uint tid [[thread_index_in_threadgroup]]) {
+    constexpr uint groupsPerPlane = 64 / f5curve_inverse64_lines;
+    uint plane = group / groupsPerPlane;
+    uint line = tid % f5curve_inverse64_lines;
+    uint x = (group % groupsPerPlane) * f5curve_inverse64_lines + line;
+    threadgroup float2 values[f5curve_inverse64_lines * 64];
+    for (uint y = tid / f5curve_inverse64_lines; y < 64; y += 32) {
+        int ky = y < 32 ? int(y) : int(y) - 64;
+        values[line * 64 + f5curve_reverse(y, 6)] = abs(ky) <= 16
+            ? horizontal[(plane * f5curve_inverse64_rows + uint(ky + 16)) * 64 + x] : float2(0);
+    }
+    f5curve_inverse64_butterflies(values, tid);
+    for (uint y = tid / f5curve_inverse64_lines; y < 64; y += 32) {
+        float value = values[line * 64 + y].x / 1024;
+        uint index = ((plane / 3) * 4096 + y * 64 + x) * 4 + plane % 3;
+        if (!isfinite(value)) atomic_fetch_or_explicit(failure, 2u, memory_order_relaxed);
+        output[index] = value; if (plane % 3 == 0) output[index + 3] = 1;
+    }
 }
 
 kernel void f5_curve_accumulate(device const float4 *blocks [[buffer(0)]],device float4 *ring [[buffer(1)]],
@@ -351,15 +396,20 @@ kernel void f5_curve_normalize(device float4 *ring [[buffer(0)]],device float4 *
 }
 
 // Bounded Bayer-to-observation preparation for the curvature estimator.
+struct F5FrameNoise { float4 alpha, beta; };
 struct F5CurveSource {
     uint4 shape, grid, cfa;
-    float4 alpha, beta;
     int4 rows;
+    F5FrameNoise noise[7];
 };
 int f5curve_reflect(int p, int n) {
     int period = 2 * n - 2; p %= period; if (p < 0) p += period; return min(p, period - p);
 }
-float f5curve_same_cfa(device const float *raw, int2 pixel, float2 flow, uint frame, constant F5CurveSource &p) {
+constant constexpr uchar f5curve_repair_censored = 7;
+bool f5curve_censored(uchar kind) { return kind == 1 || kind == 2 || kind == f5curve_repair_censored; }
+
+bool f5curve_same_cfa(device const float *raw, device const uchar *kinds, int2 pixel, float2 flow, uint frame,
+                      constant F5CurveSource &p, thread float &value, thread float2 &fraction) {
     int2 phase = pixel & 1;
     float2 halfFlow = flow * 0.5f, baseFlow = floor(halfFlow), a = halfFlow - baseFlow;
     int2 q = pixel / 2 + int2(baseFlow), maximum = (int2(p.shape.xy) - 1 - phase) / 2;
@@ -368,28 +418,56 @@ float f5curve_same_cfa(device const float *raw, int2 pixel, float2 flow, uint fr
     if (q.x >= maximum.x) { q.x = maximum.x; a.x = 0; } if (q.y >= maximum.y) { q.y = maximum.y; a.y = 0; }
     int2 next = min(q + 1, maximum); uint base = frame * p.shape.x * p.shape.y;
     uint x0 = q.x * 2 + phase.x, x1 = next.x * 2 + phase.x, y0 = q.y * 2 + phase.y, y1 = next.y * 2 + phase.y;
-    float lo = raw[base + y0 * p.shape.x + x0] * (1 - a.x) + raw[base + y0 * p.shape.x + x1] * a.x;
-    float hi = raw[base + y1 * p.shape.x + x0] * (1 - a.x) + raw[base + y1 * p.shape.x + x1] * a.x;
-    return lo * (1 - a.y) + hi * a.y;
+    uint4 indices = base + uint4(y0 * p.shape.x + x0, y0 * p.shape.x + x1, y1 * p.shape.x + x0, y1 * p.shape.x + x1);
+    float2 wx = float2(1 - a.x, a.x), wy = float2(1 - a.y, a.y);
+    float4 weights = float4(wx * wy.x, wx * wy.y), samples = 0;
+    for (uint tap = 0; tap < 4; ++tap) {
+        if (weights[tap] == 0) continue;
+        if (f5curve_censored(kinds[indices[tap]])) return false;
+        samples[tap] = raw[indices[tap]];
+    }
+    fraction = a;
+    value = (samples.x * wx.x + samples.y * wx.y) * wy.x + (samples.z * wx.x + samples.w * wx.y) * wy.y;
+    return true;
 }
-kernel void f5_curve_temporal_rows(device const float *raw [[buffer(0)]], device const float2 *flow [[buffer(1)]],
-    device const float *reliability [[buffer(2)]], device float *mosaic [[buffer(3)]], device atomic_uint *failure [[buffer(4)]],
-    constant F5CurveSource &p [[buffer(5)]], uint i [[thread_position_in_grid]]) {
+float4 f5curve_noise_response(float2 fraction, uint phase);
+
+kernel void f5_curve_temporal_rows(device const float *raw [[buffer(0)]], device const uchar *kinds [[buffer(1)]],
+    device const float2 *flow [[buffer(2)]], device const float *reliability [[buffer(3)]], device float *mosaic [[buffer(4)]],
+    device float4 *temporalNoise [[buffer(5)]], device atomic_uint *failure [[buffer(6)]],
+    constant F5CurveSource &p [[buffer(7)]], uint i [[thread_position_in_grid]]) {
     if (i >= p.shape.x * uint(p.rows.y)) return;
     int2 pixel = int2(i % p.shape.x, p.rows.x + i / p.shape.x); float total = 0, mass = 0;
+    uint phase = (pixel.y & 1) * 2 + (pixel.x & 1), canonicalPhase = phase ^ p.grid.w;
+    uint reference = pixel.y * p.shape.x + pixel.x;
+    float4 shot = 0, baseline = 0;
     for (uint f = 0; f < p.shape.z; ++f) {
         uint tile = (f * p.grid.y + uint(pixel.y) / p.shape.w) * p.grid.x + uint(pixel.x) / p.shape.w;
         float2 shift = flow[tile]; float r = reliability[(f * (p.shape.y / 2) + pixel.y / 2) * (p.shape.x / 2) + pixel.x / 2];
         if (f == 0 && (any(shift != 0) || r != 1)) atomic_store_explicit(failure, 1, memory_order_relaxed);
         if (!all(isfinite(shift)) || any(abs(shift) > float2(p.shape.xy)) || !isfinite(r) || r < 0 || r > 1) {
-            atomic_store_explicit(failure, 1, memory_order_relaxed); shift = 0; r = 0;
+            atomic_store_explicit(failure, 1, memory_order_relaxed); continue;
         }
-        float value = f5curve_same_cfa(raw, pixel, shift, f, p);
+        if (r == 0) continue;
+        float value; float2 fraction = 0;
+        if (f == 0) {
+            if (f5curve_censored(kinds[reference])) continue;
+            value = raw[reference];
+        } else if (!f5curve_same_cfa(raw, kinds, pixel, shift, f, p, value, fraction)) continue;
         if (!isfinite(value)) { atomic_store_explicit(failure, 1, memory_order_relaxed); value = 0; }
         total += value * r; mass += r;
+        float4 response = f5curve_noise_response(fraction, canonicalPhase) * (r * r);
+        shot += response * p.noise[f].alpha[phase]; baseline += response * p.noise[f].beta[phase];
     }
-    if (!(mass > 0)) atomic_store_explicit(failure, 1, memory_order_relaxed);
-    mosaic[i] = total / max(mass, 1e-12f);
+    if (mass < 1e-12f) {
+        total = raw[reference]; mass = 1;
+        float4 response = f5curve_noise_response(float2(0), canonicalPhase);
+        shot = response * p.noise[0].alpha[phase]; baseline = response * p.noise[0].beta[phase];
+    }
+    float value = total / mass;
+    float4 noise = (shot * max(value, 0.0f) + baseline) / (mass * mass);
+    if (!isfinite(value) || !all(isfinite(noise))) atomic_store_explicit(failure, 1, memory_order_relaxed);
+    mosaic[i] = value; temporalNoise[i] = noise;
 }
 float f5curve_mosaic(device const float *mosaic, int2 q, constant F5CurveSource &p) {
     // Reflect around the edge sample: a two-pixel CFA period must keep its
@@ -457,13 +535,27 @@ constant float f5curve_gradient_correlation[20] = {
     .000658777244410f,-.000604127655538f,-.000604127655538f,.000658777244410f,
     -.00321508039558f,-.00239837636483f,-.00239837636483f,-.00321508039558f,
     -.00321508039558f,-.00239837636483f,-.00239837636483f,-.00321508039558f };
+float4 f5curve_noise_lag(uint lag, uint phase) {
+    uint base = lag * 12 + phase;
+    return float4(f5curve_guide_correlation[base], f5curve_guide_correlation[base + 4], f5curve_guide_correlation[base + 8],
+                  f5curve_gradient_correlation[lag * 4 + phase]);
+}
+float4 f5curve_noise_response(float2 fraction, uint phase) {
+    float4 center = f5curve_noise_lag(0, phase);
+    if (all(fraction == 0)) return center;
+    float2 lag = 2 * fraction * (1 - fraction), zero = 1 - lag;
+    return center * (zero.x * zero.y) + f5curve_noise_lag(1, phase) * (lag.x * zero.y)
+         + f5curve_noise_lag(2, phase) * (zero.x * lag.y)
+         + (f5curve_noise_lag(3, phase) + f5curve_noise_lag(4, phase)) * (0.5f * lag.x * lag.y);
+}
 kernel void f5_curve_patch_statistics(device const float4 *guide [[buffer(0)]], device const float *gradient [[buffer(1)]],
-    device const float2 *flow [[buffer(2)]], device const float *reliability [[buffer(3)]], device const int2 *origins [[buffer(4)]],
-    device float4 *means [[buffer(5)]], device float4 *statistics [[buffer(6)]], device float4 *models [[buffer(7)]],
-    device uint *channels [[buffer(8)]], device int2 *offsets [[buffer(9)]], device atomic_uint *failure [[buffer(10)]],
-    constant F5CurveSource &p [[buffer(11)]], uint b [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    device const float4 *temporalNoise [[buffer(2)]], device const float2 *flow [[buffer(3)]], device const float *reliability [[buffer(4)]],
+    device const int2 *origins [[buffer(5)]], device float4 *means [[buffer(6)]], device float4 *statistics [[buffer(7)]],
+    device float4 *models [[buffer(8)]], device uint *channels [[buffer(9)]], device int2 *offsets [[buffer(10)]],
+    device atomic_uint *failure [[buffer(11)]], constant F5CurveSource &p [[buffer(12)]],
+    uint b [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
     if (b >= p.grid.z) return; int2 origin = origins[b];
-    threadgroup float4 scratch[128]; threadgroup float4 mean, variance;
+    threadgroup float4 scratch[128], propagated[128]; threadgroup float4 mean;
     threadgroup float2 shifts[7]; threadgroup float3 robustness[7];
     float4 sum = 0;
     for (uint i = tid; i < 1024; i += 128) {
@@ -473,14 +565,23 @@ kernel void f5_curve_patch_statistics(device const float4 *guide [[buffer(0)]], 
     scratch[tid] = sum; threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint step = 64; step; step >>= 1) { if (tid < step) scratch[tid] += scratch[tid + step]; threadgroup_barrier(mem_flags::mem_threadgroup); }
     if (tid == 0) mean = scratch[0] / 1024; threadgroup_barrier(mem_flags::mem_threadgroup);
-    float3 centered = 0;
+    float3 centered = 0; float4 noise = 0;
     for (uint i = tid; i < 1024; i += 128) {
         int x = f5curve_reflect(origin.x + int(i % 32), p.shape.x), y = i / 32;
         float3 d = guide[(y + 4) * p.shape.x + x].xyz - mean.xyz; centered += d * d;
+        int sensorY = f5curve_reflect(origin.y + y, p.shape.y);
+        noise += temporalNoise[(sensorY - p.rows.x) * p.shape.x + x];
     }
-    scratch[tid] = float4(centered, 0); threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint step = 64; step; step >>= 1) { if (tid < step) scratch[tid] += scratch[tid + step]; threadgroup_barrier(mem_flags::mem_threadgroup); }
-    if (tid == 0) { variance = scratch[0] / 1024; means[b] = float4(mean.xyz, 0); }
+    scratch[tid] = float4(centered, 0); propagated[tid] = noise; threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint step = 64; step; step >>= 1) {
+        if (tid < step) { scratch[tid] += scratch[tid + step]; propagated[tid] += propagated[tid + step]; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid == 0) {
+        means[b] = float4(mean.xyz, 0);
+        statistics[b * 2] = scratch[0] / 1024;
+        statistics[b * 2 + 1] = float4(max(propagated[0].xyz / 256, 1e-15f), 0);
+    }
     for (uint f = 0; f < p.shape.z; ++f) {
         int2 lo = max(origin / 2, int2(0)), hi = min((origin + 32) / 2, int2(p.shape.xy) / 2), size = hi - lo;
         float mass = 0, minimum = 1;
@@ -515,25 +616,10 @@ kernel void f5_curve_patch_statistics(device const float4 *guide [[buffer(0)]], 
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (tid == 0) {
-        float4 noise; for (uint phase = 0; phase < 4; ++phase) noise[phase] = p.alpha[phase] * max(mean[p.cfa[phase]], 0.0f) + p.beta[phase];
-        uint red = 0; for (uint phase = 0; phase < 4; ++phase) if (p.cfa[phase] == 0) red = phase;
-        float4 canonicalNoise; for (uint phase = 0; phase < 4; ++phase) canonicalNoise[phase] = noise[phase ^ red];
-        float total = 0; for (uint f = 0; f < p.shape.z; ++f) total += robustness[f].x;
-        float3 guideNoise = 0; float gradientNoise = 0;
-        for (uint f = 0; f < p.shape.z; ++f) {
-            float2 fraction = fract(-shifts[f] * 0.5f), uv = fraction * (1 - fraction);
-            float u = uv.x, v = uv.y, weights[5] = {(1-2*u)*(1-2*v),2*u*(1-2*v),2*v*(1-2*u),2*u*v,2*u*v};
-            float factor = robustness[f].x * robustness[f].x / max(total * total, 1e-15f);
-            for (uint lag = 0; lag < 5; ++lag) for (uint phase = 0; phase < 4; ++phase) {
-                float weight = factor * weights[lag] * canonicalNoise[phase];
-                for (uint c = 0; c < 3; ++c) guideNoise[c] += weight * f5curve_guide_correlation[lag * 12 + c * 4 + phase];
-                gradientNoise += weight * f5curve_gradient_correlation[lag * 4 + phase];
-            }
-        }
-        guideNoise = max(guideNoise, 1e-15f); gradientNoise = max(gradientNoise, 0.0f);
-        statistics[b * 2] = float4(variance.xyz, 0); statistics[b * 2 + 1] = float4(guideNoise, 0);
+        float4 reference = p.noise[0].alpha * max(float4(mean[p.cfa.x], mean[p.cfa.y], mean[p.cfa.z], mean[p.cfa.w]), 0.0f) + p.noise[0].beta;
+        float gradientNoise = max(propagated[0].w / 256, 0.0f);
         float signal = max(mean.w - gradientNoise, 0.0f), detail = signal / max(signal + gradientNoise, 1e-20f);
-        float referenceNoise = (canonicalNoise.x + (canonicalNoise.y + canonicalNoise.z) * 0.5f + canonicalNoise.w) / 3;
+        float referenceNoise = (reference[p.grid.w] + (reference[p.grid.w ^ 1] + reference[p.grid.w ^ 2]) * 0.5f + reference[p.grid.w ^ 3]) / 3;
         for (uint f = 0; f < p.shape.z; ++f) {
             float3 r = robustness[f]; float photometric = (1 - detail) * r.x + detail * r.y;
             float confidence = f == 0 ? 1.0f : photometric / (1 + r.z * signal / max(referenceNoise, 1e-15f));
@@ -541,21 +627,44 @@ kernel void f5_curve_patch_statistics(device const float4 *guide [[buffer(0)]], 
             offsets[b * p.shape.z + f] = offset;
             for (uint phase = 0; phase < 4; ++phase) {
                 uint row = (b * p.shape.z + f) * 4 + phase;
-                models[row] = float4(tau + float2(phase & 1, phase / 2), noise[phase], confidence); channels[row] = p.cfa[phase];
+                float variance = p.noise[f].alpha[phase] * max(mean[p.cfa[phase]], 0.0f) + p.noise[f].beta[phase];
+                models[row] = float4(tau + float2(phase & 1, phase / 2), variance, confidence); channels[row] = p.cfa[phase];
             }
         }
     }
 }
-kernel void f5_curve_gather_planes(device const float *raw [[buffer(0)]], device const int2 *origins [[buffer(1)]],
-    device const int2 *offsets [[buffer(2)]], device float *samples [[buffer(3)]], device atomic_uint *failure [[buffer(4)]],
-    constant F5CurveSource &p [[buffer(5)]], uint i [[thread_position_in_grid]]) {
-    if (i >= p.grid.z * p.shape.z * 4 * 256) return;
-    uint row = i / 256, index = i % 256, phase = row % 4, f = row / 4 % p.shape.z, b = row / (p.shape.z * 4);
-    int2 source = origins[b] + offsets[b * p.shape.z + f] + int2((index % 16) * 2 + (phase & 1), (index / 16) * 2 + phase / 2);
-    uint x = f5curve_reflect(source.x, p.shape.x), y = f5curve_reflect(source.y, p.shape.y);
-    float value = raw[(f * p.shape.y + y) * p.shape.x + x];
-    if (!isfinite(value)) { atomic_store_explicit(failure, 1, memory_order_relaxed); value = 0; }
-    samples[i] = value;
+kernel void f5_curve_gather_planes(device const float *raw [[buffer(0)]], device const uchar *kinds [[buffer(1)]],
+    device const float *mosaic [[buffer(2)]], device const int2 *origins [[buffer(3)]], device const int2 *offsets [[buffer(4)]],
+    device float4 *models [[buffer(5)]], device float *samples [[buffer(6)]], device atomic_uint *failure [[buffer(7)]],
+    constant F5CurveSource &p [[buffer(8)]], uint row [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    uint phase = row % 4, f = row / 4 % p.shape.z, b = row / (p.shape.z * 4);
+    int2 start = origins[b] + (f == 0 ? int2(0) : offsets[b * p.shape.z + f]) + int2(phase & 1, phase / 2);
+    uint2 indices; bool2 censored;
+    for (uint pair = 0; pair < 2; ++pair) {
+        uint index = tid + pair * 128;
+        int2 q = start + int2(index % 16, index / 16) * 2;
+        uint x = f5curve_reflect(q.x, p.shape.x), y = f5curve_reflect(q.y, p.shape.y);
+        indices[pair] = (f * p.shape.y + y) * p.shape.x + x;
+        censored[pair] = f5curve_censored(kinds[indices[pair]]);
+    }
+    threadgroup atomic_uint masked;
+    if (f != 0) {
+        if (tid == 0) atomic_store_explicit(&masked, 0, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (any(censored)) atomic_store_explicit(&masked, 1, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (atomic_load_explicit(&masked, memory_order_relaxed) != 0) {
+            if (tid == 0) models[row].w = 0;
+            samples[row * 256 + tid] = 0; samples[row * 256 + tid + 128] = 0;
+            return;
+        }
+    }
+    for (uint pair = 0; pair < 2; ++pair) {
+        uint index = indices[pair];
+        float value = censored[pair] ? mosaic[index - uint(p.rows.x) * p.shape.x] : raw[index];
+        if (!isfinite(value)) { atomic_store_explicit(failure, 1, memory_order_relaxed); value = 0; }
+        samples[row * 256 + tid + pair * 128] = value;
+    }
 }
 
 kernel void f5_curve_decode_raw(device const ushort *raw [[buffer(0)]], device const float *table [[buffer(1)]],
@@ -563,8 +672,7 @@ kernel void f5_curve_decode_raw(device const ushort *raw [[buffer(0)]], device c
     constant F5Frame &f [[buffer(5)]], constant uint &kindOffset [[buffer(6)]], uint i [[thread_position_in_grid]]) {
     if (i >= f.active.z * f.active.w) return;
     F5RawSample event = f5decodeSample(uint2(i % f.active.z, i / f.active.z), raw, f, table);
-    // Censored samples keep their delivered code center for registration and
-    // guides. The separate kind byte retains the censor/repair quality flags.
+    // Keep the delivered code center for registration and reference fallback.
     float center = event.kind == 1 ? event.interval.y - event.width * 0.5f :
                    event.kind == 2 ? event.interval.x + event.width * 0.5f : (event.interval.x + event.interval.y) * 0.5f;
     float value = center / event.exposure;
@@ -750,33 +858,49 @@ kernel void f5_reg_ic(device const float *reference [[buffer(0)]],device const f
     }
     if(tid==0)flow[block]=all(isfinite(shift))?shift:float2(0);
 }
-float3 f5reg_quad(device const float *raw,int2 q,constant F5RegParameters &p) {
+float3 f5reg_quad(device const float *raw,device const uchar *kinds,int2 q,constant F5RegParameters &p) {
     q=clamp(q,int2(0),int2(p.image.xy/2)-1)*2;uint index=(p.image.z*p.image.y+q.y)*p.image.x+q.x;
-    float3 sum=0;float3 count=0;
-    for(uint phase=0;phase<4;++phase){uint c=p.previous[phase];sum[c]+=raw[index+(phase/2)*p.image.x+phase%2];count[c]+=1;}
-    return sqrt(max(sum/count,float3(0)));
+    float3 sum=0;bool3 censored=false;
+    for(uint phase=0;phase<4;++phase){uint c=p.previous[phase],sample=index+(phase/2)*p.image.x+phase%2;
+        if(f5curve_censored(kinds[sample]))censored[c]=true;else sum[c]+=raw[sample];}
+    return select(sqrt(max(sum*float3(1,.5f,1),float3(0))),float3(-1),censored);
 }
-kernel void f5_reg_local_stats(device const float *raw [[buffer(0)]],device float4 *means [[buffer(1)]],device float4 *variances [[buffer(2)]],
-    constant F5RegParameters &p [[buffer(3)]],uint i [[thread_position_in_grid]]) {
-    uint2 size=p.image.xy/2;if(i>=size.x*size.y)return;int2 q=int2(i%size.x,i/size.x);float3 mean=0,second=0;
-    uint count=0;for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){float3 value=f5reg_quad(raw,q+int2(x,y),p);++count;
-        float3 delta=value-mean;mean+=delta/count;second+=delta*(value-mean);}
-    means[i]=float4(mean,0);if(p.control.w!=0)variances[i]=float4(max(second/9,float3(0)),0);
+kernel void f5_reg_local_stats(device const float *raw [[buffer(0)]],device const uchar *kinds [[buffer(1)]],
+    device float4 *means [[buffer(2)]],device float4 *variances [[buffer(3)]],constant F5RegParameters &p [[buffer(4)]],uint i [[thread_position_in_grid]]) {
+    uint2 size=p.image.xy/2;if(i>=size.x*size.y)return;int2 q=int2(i%size.x,i/size.x);float3 mean=0,second=0,count=0;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){float3 value=f5reg_quad(raw,kinds,q+int2(x,y),p);bool3 valid=value>=0;
+        count+=select(float3(0),float3(1),valid);float3 delta=select(float3(0),value-mean,valid);
+        mean+=delta/max(count,1.0f);second+=delta*(value-mean);}
+    means[i]=float4(select(mean,float3(-1),count==0),0);
+    if(p.control.w!=0)variances[i]=float4(max(second/max(count,1.0f),float3(0)),0);
 }
 float f5reg_dogson(float x) { x=abs(x);return x<=.5f?1-2*x*x:x<=1.5f?x*x-2.5f*x+1.5f:0; }
+constant constexpr uint f5reg_noise_bins=512, f5reg_noise_stride=f5reg_noise_bins+2;
+float3 f5reg_noise(device const float4 *noise,float3 root) {
+    float3 position=clamp(root,0.0f,1.0f)*(f5reg_noise_bins-1),variance;
+    for(uint c=0;c<3;++c){uint lo=uint(position[c]),hi=min(lo+1,f5reg_noise_bins-1);
+        variance[c]=mix(noise[lo][c],noise[hi][c],position[c]-lo);}
+    float3 alpha=noise[f5reg_noise_bins].xyz,beta=noise[f5reg_noise_bins+1].xyz;
+    return variance*(alpha+beta/max(root*root,1.0f))/max(alpha+beta,1e-20f);
+}
 kernel void f5_reg_robustness(device const float4 *referenceMean [[buffer(0)]],device const float4 *referenceVariance [[buffer(1)]],
     device const float4 *movingMean [[buffer(2)]],device const float2 *flows [[buffer(3)]],device const float4 *noise [[buffer(4)]],
     device float *output [[buffer(5)]],constant F5RegParameters &p [[buffer(6)]],uint i [[thread_position_in_grid]]) {
     uint2 size=p.image.xy/2;if(i>=size.x*size.y)return;uint2 pixel=uint2(i%size.x,i/size.x),tile=pixel/8;
     uint base=p.image.z*p.grid.x*p.grid.y;float2 shift=flows[base+tile.y*p.grid.x+tile.x];
     float2 point=float2(pixel)+shift*.5f;if(any(point<0)||any(point>=float2(size))){output[i]=0;return;}
-    int2 center=int2(rint(point));float3 mean=0;float mass=0;
+    int2 center=int2(rint(point));float3 mean=0,reference=referenceMean[i].xyz;float mass=0;bool3 comparable=reference>=0;
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){int2 q=clamp(center+int2(x,y),int2(0),int2(size)-1);
-        float weight=f5reg_dogson(q.x-point.x)*f5reg_dogson(q.y-point.y);mean+=movingMean[q.y*size.x+q.x].xyz*weight;mass+=weight;}
-    mean/=max(mass,1e-12f);float3 reference=referenceMean[i].xyz,d=reference-mean;
-    float distance=dot(d,d),variance=dot(referenceVariance[i].xyz,float3(1));
-    uint bin=uint(rint(clamp((reference.x+reference.y+reference.z)/3,0.0f,1.0f)*511));float2 floor=noise[bin].xy;
-    variance=max(variance,max(floor.x,1e-15f));float shrink=distance/max(distance+floor.y,1e-20f);distance*=shrink*shrink;
+        float weight=f5reg_dogson(q.x-point.x)*f5reg_dogson(q.y-point.y);
+        float3 candidate=movingMean[q.y*size.x+q.x].xyz;if(weight!=0)comparable&=candidate>=0;
+        mean+=candidate*weight;mass+=weight;}
+    mean/=max(mass,1e-12f);float3 d=select(float3(0),reference-mean,comparable);
+    float3 valid=select(float3(0),float3(1),comparable);
+    float distance=dot(d,d),variance=dot(referenceVariance[i].xyz,valid);
+    float refNoise=dot(f5reg_noise(noise,reference),valid);
+    float movingNoise=dot(f5reg_noise(noise+p.image.z*f5reg_noise_stride,reference),valid);
+    variance=max(variance,max(refNoise*(8.0f/9),1e-15f));
+    float shrink=distance/max(distance+(refNoise+movingNoise)/9,1e-20f);distance*=shrink*shrink;
     float2 low=INFINITY,high=-INFINITY;
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){int2 q=int2(tile)+int2(x,y);if(any(q<0)||any(q>=int2(p.grid.xy)))continue;
         float2 value=flows[base+q.y*p.grid.x+q.x];low=min(low,value);high=max(high,value);}
@@ -804,19 +928,46 @@ kernel void f5_reg_summary(device const float *reliability [[buffer(0)]],device 
     if(tid==0)summaries[block]=sums[0]/max(counts[0],1.0f);
 }
 
-kernel void f5_curve_repair_raw(device const float *values [[buffer(0)]],device const uchar *kinds [[buffer(1)]],
-    device float *output [[buffer(2)]],device atomic_uint *failure [[buffer(3)]],constant uint4 &shape [[buffer(4)]],uint i [[thread_position_in_grid]]) {
-    uint count=shape.x*shape.y;if(i>=count)return;uint base=shape.z*count;
-    if(kinds[base+i]<3){output[i]=values[base+i];return;}
-    int2 pixel=int2(i%shape.x,i/shape.x);float samples[8];uint n=0;
-    for(int radius=2;radius<=8 && n==0;radius+=2) {
-        for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
-            if(x==0 && y==0)continue;
-            int2 q=pixel+int2(x,y)*radius;q=int2(f5curve_reflect(q.x,shape.x),f5curve_reflect(q.y,shape.y));
-            uint source=base+q.y*shape.x+q.x;if(kinds[source]>=3)continue;samples[n++]=values[source];
+kernel void f5_curve_repair_raw(device const float *values [[buffer(0)]], device const uchar *kinds [[buffer(1)]],
+    device float *output [[buffer(2)]], device uchar *outputKinds [[buffer(3)]], device atomic_uint *failure [[buffer(4)]],
+    constant uint4 &shape [[buffer(5)]], uint i [[thread_position_in_grid]]) {
+    uint count = shape.x * shape.y;
+    if (i >= count) return;
+    uint base = shape.z * count;
+    uchar kind = kinds[base + i];
+    outputKinds[i] = kind;
+    if (kind < 3) { output[i] = values[base + i]; return; }
+
+    int2 pixel = int2(i % shape.x, i / shape.x);
+    float samples[8], fallback[8];
+    uint sampleCount = 0, fallbackCount = 0;
+    for (int radius = 2; radius <= 8 && sampleCount == 0; radius += 2) {
+        bool needsFallback = fallbackCount == 0;
+        for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            int2 q = pixel + int2(x, y) * radius;
+            q = int2(f5curve_reflect(q.x, shape.x), f5curve_reflect(q.y, shape.y));
+            uint source = base + q.y * shape.x + q.x;
+            uchar neighbor = kinds[source];
+            if (neighbor == 0) samples[sampleCount++] = values[source];
+            else if (neighbor < 3 && needsFallback) fallback[fallbackCount++] = values[source];
         }
     }
-    if(n==0){atomic_store_explicit(failure,1,memory_order_relaxed);output[i]=0;return;}
-    for(uint j=1;j<n;++j){float value=samples[j];uint k=j;while(k>0 && samples[k-1]>value){samples[k]=samples[k-1];--k;}samples[k]=value;}
-    output[i]=n%2?samples[n/2]:(samples[n/2-1]+samples[n/2])*.5f;
+    if (sampleCount == 0) {
+        if (fallbackCount == 0) { atomic_store_explicit(failure, 1, memory_order_relaxed); output[i] = 0; return; }
+        outputKinds[i] = f5curve_repair_censored;
+        sampleCount = fallbackCount;
+        for (uint index = 0; index < sampleCount; ++index) samples[index] = fallback[index];
+    }
+    for (uint index = 1; index < sampleCount; ++index) {
+        float value = samples[index];
+        uint position = index;
+        while (position > 0 && samples[position - 1] > value) {
+            samples[position] = samples[position - 1];
+            --position;
+        }
+        samples[position] = value;
+    }
+    uint middle = sampleCount / 2;
+    output[i] = sampleCount % 2 ? samples[middle] : (samples[middle - 1] + samples[middle]) * .5f;
 }

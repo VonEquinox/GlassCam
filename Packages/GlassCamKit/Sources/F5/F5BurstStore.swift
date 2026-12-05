@@ -57,12 +57,18 @@ public final class F5BurstTransaction: @unchecked Sendable {
     public let frameCount: Int
 
     public init(snapshot: CaptureSnapshot?, purpose: String, root: URL? = nil) throws {
-        frameCount = purpose == "probe" ? 11 : (snapshot?.quality.bayerFrameCount ?? 7)
+        if purpose == "probe" {
+            frameCount = 11
+        } else if purpose == "n7v5" {
+            frameCount = 7
+        } else {
+            frameCount = snapshot?.quality.bayerFrameCount ?? 7
+        }
         id = UUID()
         let base: URL
         if let root { base = root }
-        else if purpose == "scene", let scene = snapshot?.rawArchiveID {
-            base = CaptureRAWStore.directory(id: scene).appendingPathComponent("bayer-inputs",isDirectory: true)
+        else if (purpose == "scene" || purpose == "n7v5"), let scene = snapshot?.rawArchiveID {
+            base = CaptureRAWStore.directory(id: scene).appendingPathComponent("bayer-inputs", isDirectory: true)
         } else if purpose == "probe" { base = Self.samplesRoot }
         else if let slot = snapshot?.recoverySlot {
             base = Self.stagingRoot.appendingPathComponent(slot.directoryName, isDirectory: true)
@@ -209,7 +215,7 @@ public final class F5BurstTransaction: @unchecked Sendable {
     }
     private func persist() throws { try CaptureJournal.writeProtected(F5Hash.json(intent), to: directory.appendingPathComponent("intent.json")) }
 
-    /// This root contains product captures; probe and scene recordings have their own roots.
+    /// This root contains product captures; probe, scene, and N7V5 recordings have their own roots.
     static func productDirectories(root: URL? = nil) throws -> [URL] {
         let directory = root ?? stagingRoot
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }

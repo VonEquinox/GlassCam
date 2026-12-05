@@ -82,7 +82,7 @@ S = max(5.8829245141, maximum)      maximum > 1
 
 额外裁剪只作用于 HNCS 的 `square-crop`：取源图短边并整数居中，奇数余量留在右侧或下侧。历史照片保留这项行为；相机预设目录排除 `square-crop`，已保存的相机偏好将其迁为 `standard`。
 
-上下文缓存身份包含曝光、捕获色温、完整白点、全部 HNCS 设置、效果开关与 `workScale`。缓存替换后，正在执行的调用仍持有原上下文；成片回看和完整源导出传入同一冻结配方。
+上下文缓存身份包含曝光、捕获色温、完整白点、全部 HNCS 设置、效果开关与 `workScale`。缓存替换后，正在执行的调用仍持有原上下文；处理与导出使用同一冻结配方，成片回看直接解码已完成的 HEIF。
 
 ### 实时颜色代理
 
@@ -95,7 +95,7 @@ HNCS 不在 `experimentalLiveColor` 的 65³ 立方体准入表内，取景显�
 3. Nature 的 `preset` 策略保留旧白平衡输出，`photo` 策略在固定长焦灰色夹具上保持近中性且不受策略切换污染。— `ImagingCoreTests/WhiteBalanceTests.presetNature_replaysOriginalTelephotoWhiteBalance`、`photoNature_keepsTelephotoGrayNeutralAcrossPolicyChanges`
 4. pipeline revision 2 的曝光等价于先对完整线性源图施加曝光，旧管线按冻结曝光 golden 重放。— `ImagingCoreTests/ColorChainTests.exposure_matchesScalingSceneLinearSource`、`unversionedRecipe_replaysFrozenExposureGolden`
 5. 原生工作值、锐化和后置颜色依次匹配冻结的 Phocus 向量，颜色、增益、HDR 和预设表另以独立输入重放原厂阶段输出。— `tests/numeric/test_phocus_native_chain.py::test_native_chain_stage_matches_frozen_output`、`tests/numeric/test_hncs_original_binary.py::test_independent_native_input_matches_original_stage`
-6. revision 12 在空间处理前保留高光幅值，并让锐化作用于参考白以上的中性细节。— `tests/numeric/test_hncs_hdr_domain.py::test_hdr_magnitude_is_present_before_spatial_processing`、`ImagingCoreTests/ImagePipelineTests.hdrSpatialProcessing_sharpensNeutralHighlightDetail`
+6. 扩展工作域在空间处理前保留高光幅值，并让锐化作用于参考白以上的中性细节。— `tests/numeric/test_hncs_hdr_domain.py::test_hdr_magnitude_is_present_before_spatial_processing`、`ImagingCoreTests/ImagePipelineTests.hdrSpatialProcessing_sharpensNeutralHighlightDetail`
 7. 工作原色转换保留扩展 sRGB 的负分量与超单位值。— `tests/numeric/test_hncs_hdr_domain.py::test_working_primaries_survive_as_signed_extended_srgb`
 8. 全图共用尺度时，分条、内存与文件路径结果一致；非法尺度或未绑定相同尺度的结束调用失败。— `tests/numeric/test_hncs_hdr_domain.py::test_one_frame_scale_matches_work_strip_partitions`、`test_one_frame_scale_matches_memory_and_file_storage`、`test_one_frame_scale_matches_finish_strip_partitions`、`test_invalid_hdr_scale_rejects_clone`、`test_missing_hdr_scale_binding_rejects_finish`
 9. 显式 `effects` 优先于旧 HNCS 标志，缺失的旧标志独立默认，只有活动 HNCS 方形预设执行额外裁剪。— `ImagingCoreTests/RecipeTests.explicitEffects_overrideLegacyFlagsAndRoundtrip`、`missingLegacyFlag_defaultsWithoutErasingExplicitFalse`、`extraCrop_onlyAffectsActiveHNCSSquarePreset`
@@ -122,10 +122,10 @@ HNCS 的 `renderRevision` 与共享 `pipelineRevision`、上游资产版本分�
 
 ## 已知限制
 
-- Apple→虚拟 X2D 是源域适配模型，尚无受控相机对拍标定，色彩数值一致性只覆盖相同输入与约定阶段。
+- GlassCam 线性 sRGB→虚拟 X2D 是源域适配模型，尚无受控相机对拍标定，色彩数值一致性只覆盖相同输入与约定阶段。
 - 便携颗粒使用参考随机模型，未实现 Phocus 原生颗粒核；缩小图像的尺寸与统计不同，颗粒图样可能与完整源成片不同。
-- 原生锐化实现完整分辨率的 CPU 分支，未覆盖局部调整、镜头锐化补偿或原厂缩小图像半径补偿。
-- X2D 专用 HDR 接口要求原生准备输入，Apple 照片路径未接入 X2D RAW 校准、降噪、去马赛克、高光重建及原厂 HDR limit。
+- 原生锐化复现原厂完整分辨率 CPU 分支的算法，并以 Metal 执行成片锐化；未覆盖局部调整、镜头锐化补偿或原厂缩小图像半径补偿。
+- X2D 专用 HDR 接口要求原生准备输入，GlassCam 照片路径未接入 X2D RAW 校准、降噪、去马赛克、高光重建及原厂 HDR limit。
 - 任意自定义 HDR 曲线、局部图层、选择性颜色与 vibrance 不在现有工厂预设实现范围内。
 - 扩展工作域即使关闭空间效果也需要完整工作文件，临时存储需求随源图尺寸增长。
 

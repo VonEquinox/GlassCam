@@ -57,7 +57,9 @@ Speed 与 Balanced 成片固定约 24MP，不提供分辨率选项。Speed 的�
 
 日常 Balanced 快门的调色前原片归档默认关闭；仅当高级设置开启 `archiveBalancedPreColorRAW` 时，快门才为照片冻结 `rawArchiveID`。携带 `rawArchiveID` 时，处理入口在品牌调色前将浮点相机 DNG、线性 sRGB TIFF 交给 `CaptureRAWStore`，保存到 Documents 的 `RAWCaptures/<ID>/balanced/`；归档失败阻止调色，原有输入留在恢复记录中，重试验证并复用已发布文件，确认保存后的 Journal 清理不删除调色前归档。未携带 `rawArchiveID` 时跳过相机浮点文件持久化与调色前落盘。
 
-高级设置的「RAW 与诊断」卡片提供十一张等曝光 Bayer 记录、当前场景 Balanced 合成原片记录，只在两槽完全空闲时开放。卡片统计 `RAWCaptures`、`F5Archives`、`F5Samples` 的占用组数与字节数，支持二次确认清理已完成归档。场景记录始终生成 `rawArchiveID`，直接归档；输入事务在成功前保留于同组 `bayer-inputs` 目录，失败保留原片。
+高级设置的「RAW 与诊断」卡片只在两槽完全空闲时开放，依次提供「记录 11 张 RAW 素材」、「拍 7 张并 N7V5 合成」与「记录当前场景 · Balanced」三项记录入口，由 `RAWTestRecorder` 保证互斥执行并禁止并发启动普通快门。卡片统计 `RAWCaptures`、`F5Archives`、`F5Samples` 的占用组数与字节数（同一场景目录内的 `bayer-inputs/` 与 `n7v5/` 合并计为一组），支持二次确认清理已完成归档。
+
+「拍 7 张并 N7V5 合成」使用 `n7v5` 事务采集七张等曝光 Bayer RAW，将原始帧保留在同组 `RAWCaptures/<ID>/bayer-inputs/<事务 ID>/`（合成后不自动清理），离主线程运行 `N7V5ImagePipeline.fuseAndArchive` 并通过 `CaptureRAWStore.retain(..., subfolder: "n7v5")` 原子发布 `n7v5-camera.dng`、`n7v5-linear.tiff`、`n7v5-result.heic` 与元数据；完成后复制 HEIF 提交系统相册，相册授权被拒或写入失败时降级为仅保留 Files 归档，融合失败保留已落盘输入。场景记录始终生成 `rawArchiveID`，直接归档；输入事务在成功前保留于同组 `bayer-inputs` 目录，失败保留原片。
 
 高级设置的重置效果调整按当前所选色彩引擎恢复后期曝光增益及引擎微调参数（HNCS 曲线／工作色域／渲染意图／工厂色温覆盖、FFCS 参考调整开关与锐化半径、LUMIX 对比度与饱和度），保留当前所选风格预设、表族、白平衡策略及颗粒与锐化开关。
 
@@ -85,7 +87,7 @@ Speed／Balanced 使用独立 Bayer RAW 驱动，分别采集一帧／七帧，�
 14. 两种模式固定 24MP，保持构图比例；恢复快照也固定 24MP。— `CaptureTests/OutputPolicyTests.cameraModes_share24MPDimensions`、`adaptiveOutput_preservesCompositionAt24MP`、`restoredSnapshot_normalizesOtherResolutionTo24MP`
 15. Photos 仅申请添加权限，导入保留原始 HEIF 字节、文件名、日期和文件所有权。— `GlassCamTests/PhotoDeliveryTests.authorization_requestsAddOnly`、`GlassCamTests/PhotoDeliveryTests.photoImport_keepsOriginalHEIFBytesNameAndOwnership`、`GlassCamTests/PhotoDeliveryTests.photoImport_preservesFilenameDateAndPhotoResourceType`
 16. 当前 F5 和 Speed 记录往返保持固定字节，Speed 恢复采用 24MP。— `F5Tests/currentJournal_decodeEncodePreservesBytes`、`F5Tests/legacySpeed_decodeRetainsModeAndUses24MP`
-17. F5 保留重试复用原记录与五帧，损坏 burst 保留文件与格式错误，确认保存后按快照归档源文件。— `F5Tests/retainedBurst_retryKeepsOriginalRecordAndFiveFrames`、`F5Tests/corruptBurst_loadRetainsFilesAndOriginalFailure`、`F5Tests/confirmedBurst_clearArchivesOriginals`
+17. F5 保留重试复用原记录和实际输入帧，损坏 burst 保留文件与格式错误，确认保存后按快照归档源文件。— `F5Tests/retainedBurst_retryKeepsOriginalRecordAndFiveFrames`、`retainedBayer_reloadKeepsModeAndOriginalFrames`、`F5Tests/corruptBurst_loadRetainsFilesAndOriginalFailure`、`F5Tests/confirmedBurst_clearArchivesOriginals`
 18. 自动会话恢复受预算约束，旧代次或取消的会话不重启。— `CaptureTests/SessionRecoveryTests.recoveryBudget_boundsAutomaticRebuildsAndRejectsBackwardsTime`、`CaptureTests/SessionRecoveryTests.staleOrCancelledSession_doesNotRestart`
 
 19. 部分 RAW 交付后的失败要求明确放弃；损坏、缺失或多份暂存记录，以及归档失败，不阻止明确放弃。— `F5Tests/partialBayerFailure_requiresExplicitDiscardOfDeliveredRAW`、`unrecoverableStaging_explicitDiscardRemovesIt`、`savedBurst_archiveFailureDoesNotBlockExplicitDiscard`
@@ -97,6 +99,8 @@ Speed／Balanced 使用独立 Bayer RAW 驱动，分别采集一帧／七帧，�
 25. 最近回看跨启动保留成片字节和配方，缓存替换不删除已有分享文件，旧回执不覆盖新照片。— `CaptureTests/LatestReviewTests.newStore_reopensConfirmedBytesAndFrozenRecipe`、`replacement_keepsOneGenerationAndExistingShareOwner`、`recoveringOlderReceipt_doesNotReplaceMoreRecentlyConfirmedPhoto`
 26. 保存回执重试保留首次确认时间，中断的缓存代次不替换已发布照片。— `CaptureTests/LatestReviewTests.retryingReceipt_keepsOriginalConfirmationTime`、`incompleteReplacement_keepsLastPublishedPhoto`
 27. 预约冻结物理方向并拒绝迟到测光变更，曝光结束先于取景恢复。— `GlassCamTests/CameraCaptureControlTests.reservedCapture_freezesPhysicalOrientationWhileInterfaceRemainsPortrait`、`reservedCapture_rejectsLateMeteringChanges`、`exposureCompletion_stopsHoldSteadyBeforeViewfinderRestoration`
+28. `CaptureRAWStore` 校验 `subfolder` 路径边界，原子发布并复用 `n7v5` 子目录，拒绝冲突来源、变体不匹配及篡改文件；同场景的 `bayer-inputs/` 与 `n7v5/` 合并计为一组并可完整清理。— `CaptureTests/RAWArchiveTests.n7v5Subfolder_publishesManifestAndRetryReusesFiles`、`n7v5Subfolder_coexistsWithBayerInputsInSameScene`、`n7v5Subfolder_changedIdentityThrowsWithoutOverwriting`、`defaultBalancedArchive_rejectsExplicitVariantOnReentry`、`n7v5Subfolder_corruptedPublishedFileThrowsOnReentry`、`invalidSubfolder_rejectedWithoutCreatingSceneDirectory`、`n7v5SceneWithBayerInputs_countedAsOneSetAndClearedCleanly`
+29. `RAWTestRecorder.recordN7V5` 按阶段更新状态、忽略完成后的迟到回调、区分相册与 Files 交付结果、失败时保留已落盘输入目录，并与采样和场景记录互斥；高级设置入口位于十一张采样与场景记录之间。— `CaptureTests/RAWTestRecorderTests.n7v5Capture_updatesPhaseStatusAndReportsPhotosAndFiles`、`n7v5Capture_filesOnlyReportsFilesStatus`、`n7v5Capture_ignoresStatusUpdateAfterCompletion`、`n7v5CaptureFailure_preservesDirectoryWhenRAWsAlreadyWritten`、`activeN7V5Recording_rejectsSamplesSceneAndSecondN7V5`、`GlassCamUITests/CaptureWorkflowUITests.testRAWRecordingActionsAppearInAdvancedSettingsOnSimulator`
 
 ## 数据与版本
 
@@ -140,4 +144,6 @@ Speed／Balanced 使用独立 Bayer RAW 驱动，分别采集一帧／七帧，�
 - [CameraMetering.swift](../App/GlassCam/Camera/CameraMetering.swift)、[CameraBackend+Metering.swift](../App/GlassCam/Camera/CameraBackend+Metering.swift)、[CameraMotion.swift](../App/GlassCam/Camera/CameraMotion.swift)：传感器测光坐标、参数继承与物理方向。
 - [F5CaptureFormat.swift](../Packages/GlassCamKit/Sources/F5/F5CaptureFormat.swift)、[GlassCamApp.swift](../App/GlassCam/UI/GlassCamApp.swift)：F5 格式实现与应用注册。
 - [HEIFSaveDelivery.swift](../App/GlassCam/UI/HEIFSaveDelivery.swift)：Photos 原文件保存和 Files 复制导出。
+- [CaptureRAWStore.swift](../Packages/GlassCamKit/Sources/Capture/CaptureRAWStore.swift)、[RAWTestRecorder.swift](../Packages/GlassCamKit/Sources/Capture/RAWTestRecorder.swift)：调色前与 N7V5 场景归档、存储统计清理及诊断记录互斥。
+- [F5SettingsCard.swift](../App/GlassCam/UI/F5SettingsCard.swift)、[CameraController+RAWTests.swift](../App/GlassCam/Camera/CameraController+RAWTests.swift)：高级设置 RAW 与 N7V5 采集入口及相册降级交付。
 - [CaptureTests](../Packages/GlassCamKit/Tests/CaptureTests)、[JournalCompatibilityTests.swift](../Packages/GlassCamKit/Tests/F5Tests/JournalCompatibilityTests.swift)、[CameraCaptureTests.swift](../App/GlassCamTests/CameraCaptureTests.swift)、[DeliveryAndControlsTests.swift](../App/GlassCamTests/DeliveryAndControlsTests.swift)：拍摄、恢复、持久兼容和 App 边界测试。
